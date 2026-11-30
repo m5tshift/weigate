@@ -246,6 +246,44 @@ func TestRescanBeforeNextNewHead(t *testing.T) {
 	}
 }
 
+// The node clock differs from the clock of invoice-service (Anvil continues from the last block of its saved state,
+// so after a downtime it stays days behind): the creation time of the invoice is moved to the node clock by the
+// difference measured at the head, otherwise a payment made at once after the invoice is never found.
+func TestRescanNodeClockDiffers(t *testing.T) {
+	for name, skew := range map[string]time.Duration{
+		"node behind": 72 * time.Hour,
+		"node ahead":  -72 * time.Hour,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, 8, func(c *Config) { c.StartBlock = ptr(0) })
+			early := e.node.pay(2, payee) // before the invoice
+			tx5 := e.node.pay(5, payee)
+			tx6 := e.node.pay(6, payee)
+			var st chain.State
+			e.sync(t, &st)
+
+			// The service clock is skew ahead of the node clock; the invoice was created at block 6 time.
+			e.clk.advance(skew + 5*time.Second)
+			e.addrs.add(payee, at(6).Add(skew))
+			if _, err := e.w.Step(context.Background(), &st); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"transfer:5:" + tx5, "transfer:6:" + tx6}
+			if got := order(e.pub.all()[8:]); !slices.Equal(got, want) {
+				t.Fatalf("events after sync %v", got)
+			}
+			for _, ev := range e.pub.all() {
+				if ev.hash == early {
+					t.Fatal("transfer before the invoice published")
+				}
+			}
+			if !e.addrs.tracked[payee] || len(e.addrs.pending) != 0 {
+				t.Fatalf("not marked: %+v", e.addrs)
+			}
+		})
+	}
+}
+
 // The rescan of a new address runs before the next block is read, so with a new block waiting its transfers still
 // come before that block's chain.new_head.
 func TestRescanBeforeWaitingBlock(t *testing.T) {

@@ -202,7 +202,11 @@ func TestFirstRun(t *testing.T) {
 	seen := map[string]bool{}
 	for i, e := range keys.Merchants {
 		m := f.merchants[e.APIKey]
-		want, _ := w.AccountXpub(uint32(i))
+		want, _ := w.AccountXpub(FirstAccount + uint32(i))
+		anvil, _ := w.AccountXpub(0)
+		if *m.Xpub == anvil {
+			t.Fatalf("merchant %d uses the Anvil accounts", i)
+		}
 		if *m.Xpub != want || *m.WebhookURL != c.WebhookURL || m.ToleranceBps != 100 {
 			t.Fatalf("merchant %d: %+v", i, m)
 		}

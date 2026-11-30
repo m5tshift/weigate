@@ -450,7 +450,7 @@ func (b *syncBuffer) String() string {
 func newEnv(t *testing.T, blocks uint64, mod func(*Config)) *env {
 	t.Helper()
 	e := &env{node: newNode(blocks), store: &memStore{}, pub: &recPublisher{}, addrs: newAddresses(),
-		clk: &clock{t: time.Unix(1_700_000_000, 0)}, reader: sdkmetric.NewManualReader(), logs: &syncBuffer{}}
+		clk: &clock{t: at(max(blocks, 1) - 1)}, reader: sdkmetric.NewManualReader(), logs: &syncBuffer{}}
 	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(e.reader)).Meter("test")
 	br, err := breaker.New(breaker.Config{Dependency: "node", FailureThreshold: 3, OpenTimeout: 10 * time.Second,
 		HalfOpenMax: 1, Now: e.clk.now, Meter: meter})
@@ -952,10 +952,11 @@ func TestRunBacksOffAndOpensBreaker(t *testing.T) {
 	e.node.mu.Lock()
 	e.node.fail = errors.New("connection refused")
 	e.node.mu.Unlock()
+	start := e.clk.now()
 	pauses := e.runUntil(t, func() bool {
 		e.node.mu.Lock()
 		defer e.node.mu.Unlock()
-		return e.clk.now().Sub(time.Unix(1_700_000_000, 0)) > 30*time.Second
+		return e.clk.now().Sub(start) > 30*time.Second
 	})
 	want := []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second, 4 * time.Second}
 	if len(pauses) < len(want) || !slices.Equal(pauses[:len(want)], want) {
