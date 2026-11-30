@@ -1,6 +1,12 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +14,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rpc"
 )
 
 func TestDeployUSDTArgumentErrors(t *testing.T) {
@@ -33,6 +40,7 @@ func TestDeployUSDTArgumentErrors(t *testing.T) {
 	}{
 		"bad flag":       {[]string{"deploy-usdt", "-nope"}, "flag provided"},
 		"missing":        {[]string{"deploy-usdt"}, "are required"},
+		"bad eth":        {with("-eth", "-1"), "-eth"},
 		"bad amount":     {with("-amount", "x"), "-amount"},
 		"zero amount":    {with("-amount", "0"), "-amount"},
 		"bad recipient":  {with("-recipients", "0x12"), "not an address"},
@@ -57,6 +65,34 @@ func TestDedupe(t *testing.T) {
 	b := common.HexToAddress("0x00000000000000000000000000000000000000b2")
 	got := dedupe([]common.Address{a, b, a})
 	if len(got) != 2 || got[0] != a || got[1] != b {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestFundETH(t *testing.T) {
+	var got [][]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params []any           `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "anvil_setBalance" {
+			got = append(got, req.Params)
+		}
+		_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":null}`, req.ID)
+	}))
+	defer srv.Close()
+	rc, err := rpc.Dial(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := common.HexToAddress("0x00000000000000000000000000000000000000a1")
+	if err := fundETH(context.Background(), rc, []common.Address{a}, big.NewInt(2)); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0][1] != "0x1bc16d674ec80000" { // 2 ETH
 		t.Fatalf("got %v", got)
 	}
 }

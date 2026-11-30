@@ -117,10 +117,11 @@ func deployUSDT(t *testing.T, ec *ethclient.Client, rc *rpc.Client, holders []co
 	signer := types.LatestSignerForChainID(id)
 	nonce := uint64(0)
 	send := func(to *common.Address, data []byte) *types.Receipt {
-		price, err := ec.SuggestGasPrice(ctx)
+		head, err := ec.HeaderByNumber(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
+		price := new(big.Int).Add(head.BaseFee, big.NewInt(1_000_000_000))
 		tx, err := types.SignNewTx(dk, signer, &types.LegacyTx{Nonce: nonce, GasPrice: price, Gas: 2_000_000, To: to, Data: data})
 		if err != nil {
 			t.Fatal(err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"errors"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
@@ -30,8 +31,8 @@ func (f *fakeChain) PendingNonceAt(context.Context, common.Address) (uint64, err
 	f.nonceReq++
 	return 7, f.nonceErr
 }
-func (f *fakeChain) SuggestGasPrice(context.Context) (*big.Int, error) {
-	return big.NewInt(1_000_000_000), f.gasErr
+func (f *fakeChain) HeaderByNumber(context.Context, *big.Int) (*types.Header, error) {
+	return &types.Header{BaseFee: big.NewInt(1_000_000_000)}, f.gasErr
 }
 func (f *fakeChain) SendTransaction(_ context.Context, tx *types.Transaction) error {
 	if f.sendErr != nil {
@@ -98,6 +99,22 @@ func TestPayFull(t *testing.T) {
 	tx := ch.sent[0]
 	if tx.Nonce() != 7 || tx.Value().Int64() != 1000 || tx.To().Hex() != common.HexToAddress(addr).Hex() || tx.Hash() != pay.TxHash {
 		t.Errorf("tx %+v", tx)
+	}
+}
+
+func TestGasPriceFromBaseFee(t *testing.T) {
+	ch := &fakeChain{id: big.NewInt(31337)}
+	p := newPayer(t, ch, ethInvoice(1000), 0, 1)
+	for i := range 5 {
+		if _, err := p.Pay(context.Background(), fmt.Sprintf("inv-%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := big.NewInt(3_000_000_000) // 2 * base fee 1 gwei + 1 gwei tip, the same for every payment
+	for i, tx := range ch.sent {
+		if tx.GasPrice().Cmp(want) != 0 {
+			t.Errorf("tx %d: gas price %s, want %s", i, tx.GasPrice(), want)
+		}
 	}
 }
 

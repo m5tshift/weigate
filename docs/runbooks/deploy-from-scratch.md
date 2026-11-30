@@ -288,6 +288,23 @@ ClusterSecretStore `openbao` готов: `kubectl get clustersecretstore openbao
 
 Дальше срез до `PAID` проверяется сценарием из SRS 6.4.
 
+### Пополнение счетов payer-sim
+
+Ключи payer-sim лежат в секрете (`payer-keys/anvil` в OpenBao, на минимальном стенде — `payer-sim-payer-keys`)
+и могут не совпадать со счетами мнемоники Anvil, поэтому у их адресов баланс 0 (`POST /payments` → 502
+`Insufficient funds`). После первой синхронизации `anvil` и при каждом пересоздании PVC Anvil (состояние теряется)
+выполнить `stand-setup deploy-usdt`: он выставляет ETH (`anvil_setBalance`, по умолчанию 10000) и выпускает тестовый USDT
+на адреса payer-sim. Файлы с ключами — вне репозитория:
+```sh
+kubectl -n chain port-forward svc/anvil 8545:8545 &
+kubectl -n apps get secret payer-sim-payer-keys -o jsonpath='{.data.keys}' | base64 -d > <вне репозитория>/payer-keys.txt
+chmod 600 <вне репозитория>/payer-keys.txt
+go run ./testkit/stand-setup/cmd/stand-setup deploy-usdt -rpc-url http://127.0.0.1:8545 \
+  -deployer-key-file <вне репозитория>/deployer.key -payer-keys-file <вне репозитория>/payer-keys.txt
+```
+`deployer.key` — ключ счёта Anvil из мнемоники (индекс 0). Проверка: `cast balance <адрес> --rpc-url http://127.0.0.1:8545`.
+Anvil хранит состояние в PVC (`--state`), перезапуск пода баланс не сбрасывает.
+
 ## Пересборка кластера с нуля
 
 Те же шаги, с отличиями:
