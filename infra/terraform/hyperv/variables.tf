@@ -96,7 +96,7 @@ variable "cloud_init" {
   description = "VMs that boot from the Debian cloud image with a NoCloud seed (lb-*), without an installer. addresses: IPv4 by VM name; the MAC comes from vms. Null when the stand has no such VMs."
   type = object({
     ssh_public_key = string
-    user           = optional(string, "mss")
+    user           = optional(string, "debian")
     gateway        = string
     dns            = optional(list(string), [])
     prefix_length  = optional(number, 24)

@@ -29,7 +29,7 @@
   A-F0-9 без разделителей, префикс `02`, уникальный).
 - `iso_urls`: ссылка на ISO узлов Talos (Image Factory, адрес узла вшит в ISO, ADR 0008). Файл
   `iso_urls.auto.tfvars.json` пишет пользователь из вывода `iso_urls` слоя `infra/terraform/talos` (runbook, шаг 1).
-- `cloud_init`: VM, которые грузятся из cloud-образа Debian без установщика (`lb-*`): `ssh_public_key`, `user` (`mss`),
+- `cloud_init`: VM, которые грузятся из cloud-образа Debian без установщика (`lb-*`): `ssh_public_key`, `user` (`debian`),
   `gateway`, `dns` (по умолчанию шлюз), `prefix_length` (24) и `addresses` (IPv4 по имени VM; MAC берётся из `vms`).
   Ключи `iso_urls` и `cloud_init.addresses` вместе совпадают с ключами `vms` и не пересекаются. Для стенда без таких VM — `null`.
 - `debian_image`: `url`, `sha512` и `disk_gb` образа Debian 13 genericcloud (`.tar.xz` с raw). По умолчанию закреплён
