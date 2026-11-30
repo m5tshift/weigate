@@ -10,11 +10,11 @@ vrrp_script chk_haproxy {
     timeout 2
     fall {{ lb_check_fall }}
     rise {{ lb_check_rise }}
-    weight {{ lb_check_weight }}
 }
 
 vrrp_instance VI_LB {
     # Both hosts start as BACKUP with nopreempt: a returning host does not take the VIP back.
+    # A failed chk_haproxy (no weight) puts the instance into FAULT and releases the VIP.
     state BACKUP
     nopreempt
     interface {{ lb_interface }}
@@ -34,8 +34,8 @@ vrrp_instance VI_LB {
     virtual_ipaddress {
         {{ lb_vip }}/{{ lb_vip_prefix }} dev {{ lb_interface }}
     }
-    vrrp_garp_master_delay 1
-    vrrp_garp_master_repeat 3
+    garp_master_delay 1
+    garp_master_repeat 3
     track_script {
         chk_haproxy
     }

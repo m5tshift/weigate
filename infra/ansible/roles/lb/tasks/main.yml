@@ -8,11 +8,9 @@
       - lb_vrrp_password | length > 0
       - lb_vrrp_password | length <= 8
       - groups['lb'] | length == 2
-      - (lb_check_weight | abs) > ((groups['lb'] | map('extract', hostvars, 'lb_keepalived_priority') | max)
-        - (groups['lb'] | map('extract', hostvars, 'lb_keepalived_priority') | min))
     fail_msg: >-
       Set lb_vip, lb_interface, lb_backends; export WEIGATE_LB_VRRP_PASSWORD (1 to 8 characters, VRRP PASS limit);
-      the group lb has two hosts; abs(lb_check_weight) exceeds the priority difference of the hosts.
+      the group lb has two hosts.
   vars:
     lb_vrrp_password: "{{ lookup('ansible.builtin.env', 'WEIGATE_LB_VRRP_PASSWORD') }}"
   no_log: true
