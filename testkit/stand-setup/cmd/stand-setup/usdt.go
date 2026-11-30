@@ -13,7 +13,10 @@ import (
 	"os/signal"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/rpc"
 
 	"github.com/m5tshift/weigate/testkit/stand-setup/internal/setup"
 	"github.com/m5tshift/weigate/testkit/stand-setup/internal/usdt"
@@ -28,6 +31,7 @@ func runDeployUSDT(args []string, stdout io.Writer) error {
 		deployer    = fs.String("deployer-key-file", "", "file with the deployer hex private key (first key is used), outside git (required)")
 		payerKeys   = fs.String("payer-keys-file", "", "payer-sim keys file (one hex key per line), outside git: tokens are minted to its accounts")
 		recipients  = fs.String("recipients", "", "comma-separated extra addresses to mint to")
+		ethAmount   = fs.String("eth", "10000", "ETH set on each account with anvil_setBalance, for gas and ETH payments (0 = do not set)")
 		amountUnits = fs.String("amount", "1000000000000", "minimal units minted to each account (10^-6 USDT; default 1 000 000 USDT)")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -39,6 +43,10 @@ func runDeployUSDT(args []string, stdout io.Writer) error {
 	amount, ok := new(big.Int).SetString(*amountUnits, 10)
 	if !ok || amount.Sign() <= 0 {
 		return errors.New("-amount must be a positive integer")
+	}
+	eth, ok := new(big.Int).SetString(*ethAmount, 10)
+	if !ok || eth.Sign() < 0 {
+		return errors.New("-eth must be a non-negative integer")
 	}
 	to, err := usdt.ParseAddresses(*recipients)
 	if err != nil {
@@ -78,12 +86,30 @@ func runDeployUSDT(args []string, stdout io.Writer) error {
 	}
 	defer ec.Close()
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	if eth.Sign() > 0 {
+		if err := fundETH(ctx, ec.Client(), to, eth); err != nil {
+			return err
+		}
+		log.Info("eth balance set", "accounts", len(to), "eth", eth.String())
+	}
 	res, err := usdt.Deploy(ctx, usdt.Config{Chain: ec, Key: dk[0], Recipients: to, Amount: amount}, log)
 	if err != nil {
 		return err
 	}
 	_, err = fmt.Fprintf(stdout, "USDT_CONTRACT_ADDRESS=%s\n", res.Address.Hex())
 	return err
+}
+
+// fundETH sets the ETH balance of every account (anvil_setBalance): the payer-sim keys come from the secret
+// store and are not Anvil's own accounts, so they start with zero. Setting is idempotent; the state is kept by --state.
+func fundETH(ctx context.Context, rc *rpc.Client, accounts []common.Address, eth *big.Int) error {
+	wei := new(big.Int).Mul(eth, big.NewInt(params.Ether))
+	for _, a := range accounts {
+		if err := rc.CallContext(ctx, nil, "anvil_setBalance", a, hexutil.EncodeBig(wei)); err != nil {
+			return fmt.Errorf("anvil_setBalance %s: %w", a.Hex(), err)
+		}
+	}
+	return nil
 }
 
 func readKeys(path string) ([]*ecdsa.PrivateKey, error) {

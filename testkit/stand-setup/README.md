@@ -29,7 +29,7 @@ go run ./testkit/stand-setup/cmd/stand-setup \
 
 ## Тестовый USDT (FR-10)
 
-Контракт из `testkit/erc20` разворачивается в Anvil и пополняет счета payer-sim:
+Контракт из `testkit/erc20` разворачивается в Anvil, на счета payer-sim выпускается USDT и выставляется ETH:
 
 ```sh
 go run ./testkit/stand-setup/cmd/stand-setup deploy-usdt \
@@ -42,6 +42,7 @@ go run ./testkit/stand-setup/cmd/stand-setup deploy-usdt \
 - `-deployer-key-file` — hex-ключ счёта Anvil с ETH на комиссию (берётся первый). `-payer-keys-file` — тот же
   файл, что читает payer-sim (по ключу на строку): токены выпускаются на его адреса. Дополнительно можно
   передать `-recipients 0x..,0x..`. Файлы с ключами должны лежать вне git-репозитория.
+- `-eth` — ETH на каждый счёт и получателя через `anvil_setBalance` (по умолчанию 10000, `0` — не выставлять): ключи payer-sim приходят из секрета и не совпадают со счетами мнемоники Anvil, у них баланс 0.
 - `-amount` — минимальных единиц на счёт (по умолчанию 10^12 = 1 000 000 USDT, `decimals` = 6).
 - Каждый запуск разворачивает новый контракт; после выпуска балансы проверяются `balanceOf`.
 - Байткод лежит в `internal/usdt/TestUSDT.bin` (вывод `forge build`). После правки контракта обновите его:

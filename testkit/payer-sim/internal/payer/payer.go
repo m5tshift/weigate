@@ -19,6 +19,8 @@ import (
 	"github.com/m5tshift/weigate/testkit/payer-sim/internal/invoice"
 )
 
+var gasTip = big.NewInt(1_000_000_000) // 1 gwei
+
 const (
 	// transferGas is the gas of a plain ETH transfer to an externally owned account.
 	transferGas = 21000
@@ -57,7 +59,7 @@ func (s Shares) Decide(roll int) Outcome {
 type Chain interface {
 	ChainID(ctx context.Context) (*big.Int, error)
 	PendingNonceAt(ctx context.Context, account common.Address) (uint64, error)
-	SuggestGasPrice(ctx context.Context) (*big.Int, error)
+	HeaderByNumber(ctx context.Context, number *big.Int) (*types.Header, error)
 	SendTransaction(ctx context.Context, tx *types.Transaction) error
 }
 
@@ -205,12 +207,10 @@ func (p *Payer) send(ctx context.Context, inv invoice.Payment, amount *big.Int) 
 			return nil, fmt.Errorf("nonce: %w", err)
 		}
 	}
-	price, err := p.cfg.Chain.SuggestGasPrice(ctx)
+	price, err := p.gasPrice(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("gas price: %w", err)
+		return nil, err
 	}
-	// Twice the suggestion keeps the stored transaction valid when the base fee rises before it is replayed.
-	price = new(big.Int).Mul(price, big.NewInt(2))
 	legacy := &types.LegacyTx{Nonce: nonce, GasPrice: price}
 	to := common.HexToAddress(inv.Address)
 	if inv.Asset == "ERC20" {
@@ -230,6 +230,22 @@ func (p *Payer) send(ctx context.Context, inv invoice.Payment, amount *big.Int) 
 	}
 	p.nonces[from] = nonce + 1
 	return tx, nil
+}
+
+// gasPrice is twice the base fee of the latest block plus a fixed tip: it keeps the stored transaction valid when the
+// base fee rises before a replay. It must not be derived from eth_gasPrice: Anvil builds that from the prices of
+// recent transactions, so doubling it grew the price twofold with every payment (up to hundreds of gwei, thousands
+// of ETH per transfer).
+func (p *Payer) gasPrice(ctx context.Context) (*big.Int, error) {
+	head, err := p.cfg.Chain.HeaderByNumber(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("gas price: %w", err)
+	}
+	price := new(big.Int).Set(gasTip)
+	if head.BaseFee != nil {
+		price.Add(price, new(big.Int).Mul(head.BaseFee, big.NewInt(2)))
+	}
+	return price, nil
 }
 
 // Payments returns the payments in the order they were made.
