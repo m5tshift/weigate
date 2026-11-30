@@ -16,8 +16,6 @@ lb_health_check_rise: 2
 lb_virtual_router_id: 51
 lb_advert_int: 1
 lb_keepalived_priority: 100
-# HAProxy check failure lowers the priority by this value; it must exceed the priority difference of the hosts.
-lb_check_weight: -60
 lb_check_interval: 1
 lb_check_fall: 2
 lb_check_rise: 2

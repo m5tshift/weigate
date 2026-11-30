@@ -190,7 +190,16 @@ KUBECONFIG=<путь вне репозитория>/agent.kubeconfig kubectl -n 
 
 Выполняется после того, как Istio Gateway в `weigate-gitops` принимает PROXY protocol v2 на NodePort `30443`.
 
-1. Установить Debian 13 на `lb-1` и `lb-2` с ISO из `extra_iso_urls`: статический адрес вне DHCP, SSH, `python3`, пользователь с `sudo`.
+1. Получить Debian 13 на `lb-1` и `lb-2` без интерактива: cloud-образ Debian 13 (genericcloud, raw) и NoCloud.
+   Установщик netinst из `extra_iso_urls` не нужен.
+   - Образ записать в базовый VHDX на хосте (запись raw через `\\.\PhysicalDrive<N>` в Dynamic VHDX; `Convert-VHD` из raw
+     со своим футером даёт ошибку `0xC03A001A`) и скопировать его поверх `C:\Hyper-V\VHDX\lb-<N>-0.vhdx`
+     при остановленной VM.
+   - Для каждой VM собрать ISO с меткой `cidata` и файлами `user-data` (пользователь `mss` с ключом, `sudo` без пароля),
+     `meta-data` и `network-config` (статический адрес вне DHCP, шлюз и DNS `192.168.1.1`), например
+     `hdiutil makehybrid -iso -joliet -default-volume-name cidata -o lb-<N>-cidata.iso <каталог>` или `genisoimage -volid cidata -joliet -rock`.
+   - Положить ISO на хост и подключить вместо установочного: `Set-VMDvdDrive -VMName lb-<N> -Path C:\ISO\lb-<N>-cidata.iso`,
+     затем `Start-VM`. Порядок загрузки (диск, затем DVD) задан в слое `hyperv`; cloud-init настроит сеть и пользователя при первой загрузке.
 2. В `infra/ansible` скопировать `inventory/hosts.yml.example` в `inventory/hosts.yml` и
    `inventory/group_vars/lb.yml.example` в `inventory/group_vars/lb.yml`, подставить адреса, VIP и интерфейс (в git не попадают).
 3. `export WEIGATE_LB_VRRP_PASSWORD=<не более 8 символов>`.

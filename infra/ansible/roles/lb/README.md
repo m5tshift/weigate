@@ -6,8 +6,8 @@ HAProxy (L4) и Keepalived (VRRP, unicast) на VM `lb-1`, `lb-2` (SRS 4.1.8, IN
   рабочих узлов (`lb_https_nodeport`, по умолчанию `30443`) и добавляет PROXY protocol v2 (`send-proxy-v2`).
   Health check узла — TCP с PROXY-заголовком (`check-send-proxy`), `inter 2s fall 3 rise 2`.
 - Keepalived: unicast, оба хоста `state BACKUP` + `nopreempt`, приоритеты 150 и 100 задаются в инвентаре
-  (`lb_keepalived_priority`). `track_script` проверяет `pidof haproxy` раз в секунду, `fall 2`; при отказе
-  приоритет падает на `lb_check_weight` (-60, больше разницы приоритетов; роль это проверяет).
+  (`lb_keepalived_priority`). `track_script` проверяет `pidof haproxy` раз в секунду, `fall 2`; при отказе экземпляр уходит в состояние FAULT
+  и отдаёт VIP (скрипт без `weight`: при `nopreempt` простое снижение приоритета VIP не переносит).
   Расчёт: до 2 с на обнаружение + анонс с `advert_int 1`, итого около 3-4 с (≤ 5 с).
 - Порт 80 не слушается: внешний трафик только HTTPS (SRS 4.1.10).
 
