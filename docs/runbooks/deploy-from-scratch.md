@@ -260,7 +260,9 @@ kubectl -n secrets exec openbao-0 -- bao operator init > <путь вне реп
    `bao write -f database/rotate-root/merchant-pg` и `bao write -f database/rotate-root/invoice-pg`
    (`BAO_ADDR=http://127.0.0.1:8200`, `BAO_TOKEN` — root-токен).
 6. Записать начальные значения KV (`bao kv put secret/<путь> ...`): `garage/core`, `garage/keys`, `grafana/admin`,
-   `alertmanager/telegram`.
+   `alertmanager/telegram` (`telegram-bot-token`, `telegram-chat-id` и необязательный `telegram-proxy-url` —
+   HTTP-прокси к Telegram, если `api.telegram.org` из сети недоступен; прокси разрешает только `CONNECT`
+   к `api.telegram.org:443`; без свойства Alertmanager подключается напрямую).
 
 Проверка: `bao read database/static-creds/merchant-service` и `bao read transit/keys/merchant-jwt` отвечают;
 ClusterSecretStore `openbao` готов: `kubectl get clustersecretstore openbao`.
