@@ -102,6 +102,7 @@ func run(log *slog.Logger) error {
 		MaxActiveKeys:       cfg.MaxActiveKeys,
 		DefaultToleranceBps: cfg.DefaultToleranceBps,
 		MaxToleranceBps:     cfg.MaxToleranceBps,
+		HTTPWebhookHosts:    cfg.HTTPWebhookHosts,
 	}, log)
 	if bao != nil {
 		svc.WithSecrets(bao)

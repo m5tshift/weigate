@@ -237,6 +237,31 @@ func TestSetWebhook(t *testing.T) {
 	}
 }
 
+func TestSetWebhookHTTPHosts(t *testing.T) {
+	f := newFixture(t)
+	m, _ := f.register(t)
+	f.svc.cfg.HTTPWebhookHosts = []string{"merchant-mock.apps.svc.cluster.local"}
+	for _, u := range []string{
+		"http://merchant-mock.apps.svc.cluster.local:8080/webhook/m1",
+		"http://Merchant-Mock.apps.svc.cluster.local/webhook/m1",
+		"https://merchant.example.com/hook",
+	} {
+		if _, err := f.svc.SetWebhook(ctx, m.ID, u, nil); err != nil {
+			t.Errorf("%s: %v", u, err)
+		}
+	}
+	for _, u := range []string{
+		"http://merchant.example.com/hook",
+		"http://merchant-mock.apps.svc.cluster.local.evil.example/hook",
+		"http://evil.example@merchant-mock.apps.svc.cluster.local.evil.example/hook",
+		"ftp://merchant-mock.apps.svc.cluster.local/hook",
+	} {
+		if _, err := f.svc.SetWebhook(ctx, m.ID, u, nil); validationField(err) != "webhookUrl" {
+			t.Errorf("%s: err = %v", u, err)
+		}
+	}
+}
+
 func TestPublishedEvents(t *testing.T) {
 	f := newFixture(t)
 	m, _ := f.register(t)

@@ -10,7 +10,7 @@ var allVars = []string{
 	"HTTP_ADDR", "LOG_LEVEL", "KAFKA_BROKERS", "POSTGRES_URL", "POSTGRES_PASSWORD_FILE", "POSTGRES_MAX_CONNS",
 	"JWT_SIGNING_KEY_FILE", "JWT_ISSUER", "JWT_TTL", "JWKS_MAX_AGE", "API_KEY_ROTATION_GRACE",
 	"API_KEY_MAX_ACTIVE", "TOLERANCE_DEFAULT_BPS", "TOLERANCE_MAX_BPS",
-	"OPENBAO_ADDR", "OPENBAO_TOKEN_FILE", "OPENBAO_KV_MOUNT", "JWT_TRANSIT_KEY", "OPENBAO_TRANSIT_MOUNT", "TRANSIT_KEYS_REFRESH",
+	"OPENBAO_ADDR", "OPENBAO_TOKEN_FILE", "OPENBAO_KV_MOUNT", "JWT_TRANSIT_KEY", "OPENBAO_TRANSIT_MOUNT", "TRANSIT_KEYS_REFRESH", "WEBHOOK_HTTP_HOSTS",
 }
 
 func setRequired(t *testing.T) {
@@ -64,6 +64,19 @@ func TestOverrides(t *testing.T) {
 	if c.HTTPAddr != ":9000" || c.JWTTTL != 10*time.Minute || c.KeyRotationGrace != time.Hour ||
 		c.MaxActiveKeys != 3 || c.DefaultToleranceBps != 0 || c.MaxToleranceBps != 300 {
 		t.Errorf("overrides: %+v", c)
+	}
+}
+
+func TestWebhookHTTPHosts(t *testing.T) {
+	setRequired(t)
+	c, err := FromEnv()
+	if err != nil || len(c.HTTPWebhookHosts) != 0 {
+		t.Fatalf("default: %+v, %v", c.HTTPWebhookHosts, err)
+	}
+	t.Setenv("WEBHOOK_HTTP_HOSTS", " Merchant-Mock.apps.svc.cluster.local, other.svc ")
+	c, err = FromEnv()
+	if err != nil || len(c.HTTPWebhookHosts) != 2 || c.HTTPWebhookHosts[0] != "merchant-mock.apps.svc.cluster.local" || c.HTTPWebhookHosts[1] != "other.svc" {
+		t.Errorf("hosts: %+v, %v", c.HTTPWebhookHosts, err)
 	}
 }
 
