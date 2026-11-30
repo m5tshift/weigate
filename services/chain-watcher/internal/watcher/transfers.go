@@ -186,10 +186,16 @@ func (w *Watcher) maintain(ctx context.Context, st *chain.State) error {
 // reports false when the window no longer matches the node: the next step handles the reorg and searches again.
 func (w *Watcher) rescan(ctx context.Context, st *chain.State, pending []projection.Pending) (done bool, err error) {
 	tip, _ := st.Tip()
+	lag, err := w.clockLag(ctx, tip.Number)
+	if err != nil {
+		return false, err
+	}
 	from := make(map[string]time.Time, len(pending))
-	oldest := pending[0].CreatedAt
+	oldest := pending[0].CreatedAt.Add(-lag)
 	for _, p := range pending {
-		since := p.CreatedAt.Add(-w.cfg.RescanClockSkew)
+		// CreatedAt is the time of invoice-service; the blocks carry the time of the node, which can differ by
+		// days (Anvil continues from the last block of its state after a restart).
+		since := p.CreatedAt.Add(-lag - w.cfg.RescanClockSkew)
 		from[p.Address] = since
 		oldest = minTime(oldest, since)
 	}
@@ -236,6 +242,21 @@ func (w *Watcher) rescan(ctx context.Context, st *chain.State, pending []project
 	w.log.InfoContext(ctx, "processed blocks searched for new addresses", "addresses", len(pending),
 		"from_block", first, "to_block", tip.Number)
 	return true, nil
+}
+
+// clockLag is how far the clock of the node is behind the clock of the service (negative: ahead), read from the
+// head block of the node. The head, not the tip, is used: a watcher that lags behind the node must not take its
+// own delay for a clock difference.
+func (w *Watcher) clockLag(ctx context.Context, tip uint64) (time.Duration, error) {
+	head := tip
+	if h := w.head.Load(); h > 0 && chain.Uint64(h) > head {
+		head = chain.Uint64(h)
+	}
+	h, err := w.header(ctx, head)
+	if err != nil {
+		return 0, err
+	}
+	return w.cfg.now().Sub(time.Unix(chain.Int64(h.Timestamp), 0)), nil
 }
 
 // processed returns the processed block n. A block of the window is checked against its hash; false means the

@@ -70,6 +70,11 @@ func (c Config) MerchantURL(name string) string {
 	return strings.ReplaceAll(c.WebhookURL, "{name}", strings.ToLower(name))
 }
 
+// FirstAccount is the BIP-44 account of the first merchant. Account 0 is skipped: the addresses m/44'/60'/0'/0/n of
+// the shared test mnemonic are the funded accounts of Anvil, and an invoice address that already holds ETH can never
+// agree with the transfers accounted in its invoice (reconciliation).
+const FirstAccount uint32 = 1
+
 // Names returns merchant names in order: regular ones, then the extra ones.
 func (c Config) Names() []string {
 	var out []string
@@ -136,7 +141,7 @@ func Run(ctx context.Context, api API, wallet Xpubs, cfg Config, log *slog.Logge
 			byName[name] = e
 			res.Registered++
 		}
-		changed, err := configure(ctx, api, wallet, cfg, e, name, uint32(account)) //nolint:gosec // account is a small loop index
+		changed, err := configure(ctx, api, wallet, cfg, e, name, FirstAccount+uint32(account)) //nolint:gosec // account is a small loop index
 		if err != nil {
 			return res, fmt.Errorf("configure %s: %w", name, err)
 		}

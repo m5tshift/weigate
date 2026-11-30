@@ -89,7 +89,8 @@ type Config struct {
 	// MaxReorgDepth is the deepest reorg handled (6); it must be smaller than WindowSize.
 	MaxReorgDepth int
 	// RescanClockSkew is subtracted from the creation time of an invoice when the processed blocks are searched
-	// for its address: the clocks of the node and of invoice-service differ.
+	// for its address: the clocks of the node and of invoice-service differ slightly (a larger, steady difference
+	// is measured at the node head and removed first).
 	RescanClockSkew time.Duration
 	// RescanLookback bounds the search of the processed blocks by chain time: the oldest invoice in the
 	// projection is 26 h old.
