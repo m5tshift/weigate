@@ -80,7 +80,7 @@ func TestAgainstMerchantService(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, _ := w.AccountXpub(FirstAccount + uint32(i)) //nolint:gosec // small index
+		want, _ := w.AccountXpub(setup.FirstAccount + uint32(i)) //nolint:gosec // small index
 		if me.Xpub == nil || *me.Xpub != want || hdwallet.Validate(want) != nil {
 			t.Errorf("merchant %d: xpub mismatch", i)
 		}
