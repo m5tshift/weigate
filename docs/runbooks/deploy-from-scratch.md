@@ -86,7 +86,8 @@ terraform apply
 terraform output vm_macs                      # MAC для резерва адресов в роутере
 ```
 
-Для `full.tfvars.example` ISO Debian (`lb-*`) задаётся отдельно, переменной `extra_iso_urls`.
+Для `full.tfvars.example` в `cloud_init` указать свой публичный ключ SSH, шлюз, DNS и адреса `lb-*`: слой сам
+скачивает образ Debian 13 (genericcloud), собирает из него базовый VHDX и seed NoCloud для каждой `lb-N` (шаг 8).
 
 Проверка:
 ```powershell
@@ -190,16 +191,10 @@ KUBECONFIG=<путь вне репозитория>/agent.kubeconfig kubectl -n 
 
 Выполняется после того, как Istio Gateway в `weigate-gitops` принимает PROXY protocol v2 на NodePort `30443`.
 
-1. Получить Debian 13 на `lb-1` и `lb-2` без интерактива: cloud-образ Debian 13 (genericcloud, raw) и NoCloud.
-   Установщик netinst из `extra_iso_urls` не нужен.
-   - Образ записать в базовый VHDX на хосте (запись raw через `\\.\PhysicalDrive<N>` в Dynamic VHDX; `Convert-VHD` из raw
-     со своим футером даёт ошибку `0xC03A001A`) и скопировать его поверх `C:\Hyper-V\VHDX\lb-<N>-0.vhdx`
-     при остановленной VM.
-   - Для каждой VM собрать ISO с меткой `cidata` и файлами `user-data` (пользователь `mss` с ключом, `sudo` без пароля),
-     `meta-data` и `network-config` (статический адрес вне DHCP, шлюз и DNS `192.168.1.1`), например
-     `hdiutil makehybrid -iso -joliet -default-volume-name cidata -o lb-<N>-cidata.iso <каталог>` или `genisoimage -volid cidata -joliet -rock`.
-   - Положить ISO на хост и подключить вместо установочного: `Set-VMDvdDrive -VMName lb-<N> -Path C:\ISO\lb-<N>-cidata.iso`,
-     затем `Start-VM`. Порядок загрузки (диск, затем DVD) задан в слое `hyperv`; cloud-init настроит сеть и пользователя при первой загрузке.
+1. `lb-1` и `lb-2` создаёт слой `hyperv` (шаг 2): системный диск из cloud-образа Debian 13 (genericcloud) и seed NoCloud
+   (ISO `CIDATA`: пользователь с ключом SSH и `sudo` без пароля, статический адрес, шлюз и DNS) из `cloud_init` в `terraform.tfvars`;
+   образ и seed Terraform готовит сам, установщика и ручных шагов с дисками и ISO нет. После первой загрузки (1-2 мин)
+   VM доступна по SSH: `ssh <пользователь>@<адрес lb-N>`.
 2. В `infra/ansible` скопировать `inventory/hosts.yml.example` в `inventory/hosts.yml` и
    `inventory/group_vars/lb.yml.example` в `inventory/group_vars/lb.yml`, подставить адреса, VIP и интерфейс (в git не попадают).
 3. `export WEIGATE_LB_VRRP_PASSWORD=<не более 8 символов>`.

@@ -48,3 +48,37 @@ resource "terraform_data" "iso" {
 
   depends_on = [terraform_data.host_dirs]
 }
+
+# Debian cloud image -> base VHDX on the host (scripts/prepare-debian-image.ps1), once per image URL.
+resource "terraform_data" "debian_image" {
+  count            = length(local.cloud_vms) > 0 ? 1 : 0
+  triggers_replace = [var.debian_image.url, var.debian_image.sha512, var.debian_image.disk_gb, filesha256("${path.module}/scripts/prepare-debian-image.ps1")]
+
+  connection {
+    type     = "winrm"
+    host     = var.winrm_host
+    port     = var.winrm_port
+    user     = var.winrm_user
+    password = var.winrm_password
+    https    = true
+    insecure = var.winrm_insecure
+    use_ntlm = true
+  }
+
+  provisioner "file" {
+    source      = "${path.module}/scripts/prepare-debian-image.ps1"
+    destination = "${var.iso_dir}\\prepare-debian-image.ps1"
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      join(" ", [
+        "powershell -NoProfile -ExecutionPolicy Bypass -File \"${var.iso_dir}\\prepare-debian-image.ps1\"",
+        "-Url \"${var.debian_image.url}\" -Sha512 \"${var.debian_image.sha512}\"",
+        "-Vhdx \"${local.debian_image_vhdx}\" -SizeGB ${var.debian_image.disk_gb}",
+      ]),
+    ]
+  }
+
+  depends_on = [terraform_data.host_dirs]
+}

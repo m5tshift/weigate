@@ -10,18 +10,24 @@ vms = {
   "talos-w-1"  = { vcpu = 3, ram_gb = 7, disks = [20, 50], mac = "020000000002" }
   "talos-w-2"  = { vcpu = 3, ram_gb = 7, disks = [20, 50], mac = "020000000003" }
   "talos-w-3"  = { vcpu = 3, ram_gb = 7, disks = [20, 50], mac = "020000000004" }
-  "lb-1"       = { vcpu = 1, ram_gb = 0.5, disks = [8], mac = "020000000005" }
-  "lb-2"       = { vcpu = 1, ram_gb = 0.5, disks = [8], mac = "020000000006" }
+  "lb-1"       = { vcpu = 1, ram_gb = 0.5, disks = [10], mac = "020000000005" }
+  "lb-2"       = { vcpu = 1, ram_gb = 0.5, disks = [10], mac = "020000000006" }
 }
 
 # ISO of the Talos nodes comes from the talos layer: iso_urls.auto.tfvars.json (see runbook, step 1).
-# ISO of the VMs outside the talos layer is set by hand.
-extra_iso_urls = {
-  "lb-1" = "https://cdimage.debian.org/cdimage/archive/13.7.0/amd64/iso-cd/debian-13.7.0-amd64-netinst.iso"
-  "lb-2" = "https://cdimage.debian.org/cdimage/archive/13.7.0/amd64/iso-cd/debian-13.7.0-amd64-netinst.iso"
+# lb-*: system disk from the Debian cloud image (debian_image, pinned by default) and a NoCloud seed built
+# from cloud_init, no installer. The first disk of these VMs equals debian_image.disk_gb (10 by default).
+cloud_init = {
+  ssh_public_key = "ssh-ed25519 AAAA... user@host"
+  user           = "mss"
+  gateway        = "192.168.1.1"
+  dns            = ["192.168.1.1"]
+  prefix_length  = 24
+  addresses = {
+    "lb-1" = "192.168.1.215"
+    "lb-2" = "192.168.1.216"
+  }
 }
 
-# Checksums by URL (checked after the download).
-iso_sha256 = {
-  "https://cdimage.debian.org/cdimage/archive/13.7.0/amd64/iso-cd/debian-13.7.0-amd64-netinst.iso" = "A7EF94AC2FB9A7FEC454552ABD629B7CC9D5155C886165A45649F5CE6167E355"
-}
+# Checksums of the Talos ISO by URL (checked after the download); optional.
+# iso_sha256 = { "<iso url>" = "<SHA256>" }
