@@ -6,7 +6,10 @@
 [`contracts/openapi/merchant-mock.yaml`](../../contracts/openapi/merchant-mock.yaml).
 
 Один экземпляр обслуживает много виртуальных мерчантов: имя endpoint — последний сегмент URL вебхука,
-`http://merchant-mock.apps.svc.cluster.local/webhook/<endpoint>`.
+`http://merchant-mock.apps.svc.cluster.local:8080/webhook/<endpoint>`. Компонент слушает `http`: внутри mesh
+шифрует и аутентифицирует трафик Istio (mTLS STRICT, SRS 4.1.10); `merchant-service` принимает такой URL, если хост
+в `WEBHOOK_HTTP_HOSTS`. Секрет подписи мерчанта создаёт `merchant-service`; в мок его передаёт
+[`stand-setup`](../stand-setup/README.md) (`-mock-url`).
 
 ## Проверка вебхука
 

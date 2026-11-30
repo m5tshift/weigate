@@ -59,6 +59,11 @@ type Config struct {
 	DefaultToleranceBps int
 	// MaxToleranceBps is the highest allowed tolerance (TOLERANCE_MAX_BPS, SRS 4.1.4: 500 = 5 %).
 	MaxToleranceBps int
+
+	// HTTPWebhookHosts are host names allowed to have a plain http webhook URL (WEBHOOK_HTTP_HOSTS,
+	// comma-separated, lower-cased, default empty = https only). For in-mesh endpoints such as
+	// merchant-mock, where Istio gives mTLS (SRS 4.1.10).
+	HTTPWebhookHosts []string
 }
 
 // contractMaxToleranceBps is the upper bound of ToleranceBps in the OpenAPI contract and the event schema.
@@ -80,6 +85,8 @@ func FromEnv() (Config, error) {
 		OpenBaoAddr:      os.Getenv("OPENBAO_ADDR"),
 		OpenBaoTokenFile: os.Getenv("OPENBAO_TOKEN_FILE"),
 		OpenBaoMount:     envOr("OPENBAO_KV_MOUNT", "secret"),
+
+		HTTPWebhookHosts: splitList(strings.ToLower(os.Getenv("WEBHOOK_HTTP_HOSTS"))),
 	}
 	if c.OpenBaoAddr != "" && c.OpenBaoTokenFile == "" {
 		errs = append(errs, errors.New("OPENBAO_TOKEN_FILE is required with OPENBAO_ADDR"))

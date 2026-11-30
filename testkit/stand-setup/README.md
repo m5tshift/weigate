@@ -5,13 +5,31 @@
 `contracts/openapi/merchant-service.yaml`.
 
 ```sh
+kubectl -n istio-system get secret weigate-gateway-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > <вне репозитория>/stand-ca.pem
+kubectl -n apps port-forward svc/merchant-mock 18081:8080 &
+
 go run ./testkit/stand-setup/cmd/stand-setup \
-  -base-url https://<gateway> \
+  -base-url https://weigate.home.arpa \
+  -resolve weigate.home.arpa=<VIP> \
+  -ca-file <вне репозитория>/stand-ca.pem \
   -mnemonic-file <вне репозитория>/mnemonic.txt \
   -keys-file <вне репозитория>/merchant-keys.json \
-  -webhook-url https://<merchant-mock>/hook
+  -webhook-url 'http://merchant-mock.apps.svc.cluster.local:8080/webhook/{name}' \
+  -mock-url http://127.0.0.1:18081
 ```
 
+- `-ca-file` — PEM с CA, выпустившим сертификат шлюза (cert-manager, `ClusterIssuer weigate-ca`); он добавляется
+  к системным корневым сертификатам, проверка сертификата остаётся включённой. Аналог `REQUESTS_CA_BUNDLE`
+  у Locust. `-resolve host=ip` подключает хост к IP без DNS и без правки `/etc/hosts`.
+- Вебхук. `merchant-mock` слушает `http` внутри mesh (Istio даёт mTLS, SRS 4.1.9, 4.1.10), а `merchant-service`
+  принимает `http` только для хостов из `WEBHOOK_HTTP_HOSTS` (на стенде — `merchant-mock.apps.svc.cluster.local`);
+  для остальных URL нужен `https`. `{name}` в `-webhook-url` заменяется именем мерчанта в нижнем регистре:
+  у каждого мерчанта свой endpoint и свой секрет подписи.
+- `-mock-url` — control API `merchant-mock` (через port-forward). Первую версию секрета подписи никто не видит,
+  поэтому для каждого мерчанта, чьей версии у мока нет, программа один раз вызывает ротацию секрета
+  и передаёт новый секрет моку (`PUT /control/endpoints/{endpoint}/secret`). Мок хранит состояние в памяти:
+  после его рестарта запустите `stand-setup` снова, секреты выпустятся заново. Без `-mock-url` мок не проверяет подписи
+  и отвечает `404`.
 - По умолчанию 60 мерчантов (профиль 8.1) и 1 дополнительный (8.3): `-merchants`, `-extra`;
   допуск — `-tolerance-bps` (по умолчанию 100, максимум 500).
 - xpub мерчанта номер `i` — `m/44'/60'/i'` тестовой мнемоники; адрес с индексом `n` — `m/44'/60'/i'/0/n`.

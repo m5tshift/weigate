@@ -114,6 +114,19 @@ func (c *Client) SetWebhook(ctx context.Context, jwt, url string, toleranceBps i
 		map[string]any{"webhookUrl": url, "toleranceBps": toleranceBps}, nil)
 }
 
+// RotatedSecret is the RotatedWebhookSecret schema: the secret is shown once.
+type RotatedSecret struct {
+	Version int    `json:"version"`
+	Secret  string `json:"secret"`
+}
+
+// RotateSecret issues a new webhook signing secret and returns it.
+func (c *Client) RotateSecret(ctx context.Context, jwt string) (RotatedSecret, error) {
+	var out RotatedSecret
+	err := c.do(ctx, http.MethodPost, "/api/v1/merchants/me/webhook-secret/rotate", jwt, nil, &out)
+	return out, err
+}
+
 func (c *Client) do(ctx context.Context, method, path, jwt string, in, out any) error {
 	var payload []byte
 	if in != nil {

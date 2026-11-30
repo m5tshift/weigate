@@ -45,6 +45,7 @@
 | `API_KEY_MAX_ACTIVE` | активных ключей у мерчанта | 2 (4.1.10) |
 | `OPENBAO_ADDR`, `OPENBAO_TOKEN_FILE`, `OPENBAO_KV_MOUNT` | OpenBao для секретов вебхуков; файл токена читается при каждом запросе | не задан, `secret` |
 | `TOLERANCE_DEFAULT_BPS`, `TOLERANCE_MAX_BPS` | допуск оплаты по умолчанию и максимум, б. п. | 100 и 500 (4.1.4) |
+| `WEBHOOK_HTTP_HOSTS` | имена хостов (через запятую, без порта), для которых `webhookUrl` может быть `http`: endpoint внутри mesh, где Istio даёт mTLS (4.1.10). Остальные URL — только `https` | пусто |
 
 Секреты читаются из файлов: `/var/run/secrets/weigate/postgres/password`, `/var/run/secrets/weigate/openbao/token`,
 `/var/run/secrets/weigate/jwt-signing/private.pem`. Файл ключа подписи перечитывается: после ротации

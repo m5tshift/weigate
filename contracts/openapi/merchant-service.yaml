@@ -553,7 +553,10 @@ components:
         webhookUrl:
           type: string
           format: uri
-          pattern: '^https://'
+          pattern: '^https?://'
+          description: |
+            Absolute `https` URL. A plain `http` URL is accepted only when its host is in the service's
+            `WEBHOOK_HTTP_HOSTS` list (in-mesh endpoints, where Istio provides mTLS); otherwise `400`.
           maxLength: 2048
           example: https://merchant.example.com/hooks/weigate
         toleranceBps:

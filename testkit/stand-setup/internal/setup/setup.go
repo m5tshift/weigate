@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/m5tshift/weigate/pkg/hdwallet"
 	"github.com/m5tshift/weigate/testkit/stand-setup/internal/client"
@@ -22,6 +24,14 @@ type API interface {
 	Me(ctx context.Context, jwt string) (client.Merchant, error)
 	SetXpub(ctx context.Context, jwt, xpub string) (string, error)
 	SetWebhook(ctx context.Context, jwt, url string, toleranceBps int) error
+	RotateSecret(ctx context.Context, jwt string) (client.RotatedSecret, error)
+}
+
+// Mock is the control API of merchant-mock: it has to know the signing secret of every merchant to verify
+// webhooks. The first secret version is never shown to anybody, so the setup rotates it once.
+type Mock interface {
+	SecretVersion(ctx context.Context, endpoint string) (int, error)
+	SetSecret(ctx context.Context, endpoint string, version int, secret string) error
 }
 
 // Xpubs gives the account-level xpub for the account index.
@@ -51,6 +61,13 @@ type Config struct {
 	WebhookURL   string
 	ToleranceBps int
 	KeysPath     string
+	// Mock, if set, receives the signing secret of every merchant (endpoint = last segment of its webhook URL).
+	Mock Mock
+}
+
+// MerchantURL is the webhook URL of a merchant: "{name}" in WebhookURL is replaced by the lower-cased name.
+func (c Config) MerchantURL(name string) string {
+	return strings.ReplaceAll(c.WebhookURL, "{name}", strings.ToLower(name))
 }
 
 // Names returns merchant names in order: regular ones, then the extra ones.
@@ -119,7 +136,7 @@ func Run(ctx context.Context, api API, wallet Xpubs, cfg Config, log *slog.Logge
 			byName[name] = e
 			res.Registered++
 		}
-		changed, err := configure(ctx, api, wallet, cfg, e, uint32(account)) //nolint:gosec // account is a small loop index
+		changed, err := configure(ctx, api, wallet, cfg, e, name, uint32(account)) //nolint:gosec // account is a small loop index
 		if err != nil {
 			return res, fmt.Errorf("configure %s: %w", name, err)
 		}
@@ -133,7 +150,7 @@ func Run(ctx context.Context, api API, wallet Xpubs, cfg Config, log *slog.Logge
 	return res, nil
 }
 
-func configure(ctx context.Context, api API, w Xpubs, cfg Config, e *Entry, account uint32) (bool, error) {
+func configure(ctx context.Context, api API, w Xpubs, cfg Config, e *Entry, name string, account uint32) (bool, error) {
 	xpub, err := w.AccountXpub(account)
 	if err != nil {
 		return false, err
@@ -164,13 +181,46 @@ func configure(ctx context.Context, api API, w Xpubs, cfg Config, e *Entry, acco
 		}
 		changed = true
 	}
-	if me.WebhookURL == nil || *me.WebhookURL != cfg.WebhookURL || me.ToleranceBps != cfg.ToleranceBps {
-		if err := api.SetWebhook(ctx, jwt, cfg.WebhookURL, cfg.ToleranceBps); err != nil {
+	hook := cfg.MerchantURL(name)
+	if me.WebhookURL == nil || *me.WebhookURL != hook || me.ToleranceBps != cfg.ToleranceBps {
+		if err := api.SetWebhook(ctx, jwt, hook, cfg.ToleranceBps); err != nil {
 			return false, fmt.Errorf("set webhook: %w", err)
 		}
 		changed = true
 	}
+	if cfg.Mock != nil {
+		synced, err := syncSecret(ctx, api, cfg.Mock, jwt, hook, me.WebhookSecretVersion)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || synced
+	}
 	return changed, nil
+}
+
+// syncSecret gives merchant-mock the current secret version of the merchant, rotating the secret if the mock
+// does not have that version.
+func syncSecret(ctx context.Context, api API, mock Mock, jwt, hook string, version int) (bool, error) {
+	u, err := url.Parse(hook)
+	if err != nil {
+		return false, fmt.Errorf("webhook URL: %w", err)
+	}
+	endpoint := u.Path[strings.LastIndex(u.Path, "/")+1:]
+	have, err := mock.SecretVersion(ctx, endpoint)
+	if err != nil {
+		return false, err
+	}
+	if have == version && have != 0 {
+		return false, nil
+	}
+	rot, err := api.RotateSecret(ctx, jwt)
+	if err != nil {
+		return false, fmt.Errorf("rotate secret: %w", err)
+	}
+	if err := mock.SetSecret(ctx, endpoint, rot.Version, rot.Secret); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // LoadKeys reads the keys file; a missing file is an empty one.

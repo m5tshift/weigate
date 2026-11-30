@@ -28,6 +28,7 @@ type fakeAPI struct {
 	failXpub  error
 	failHook  error
 	badFirst  bool
+	rotations int
 }
 
 func newFake() *fakeAPI { return &fakeAPI{merchants: map[string]*client.Merchant{}} }
@@ -38,7 +39,7 @@ func (f *fakeAPI) Register(_ context.Context, name, email string) (client.Regist
 	}
 	f.registers++
 	key := "slp_key_" + name
-	f.merchants[key] = &client.Merchant{MerchantID: "id-" + name, Name: name, Email: email}
+	f.merchants[key] = &client.Merchant{MerchantID: "id-" + name, Name: name, Email: email, WebhookSecretVersion: 1}
 	r := client.Registered{MerchantID: "id-" + name}
 	r.APIKey.Key = key
 	return r, nil
@@ -83,6 +84,51 @@ func (f *fakeAPI) SetWebhook(_ context.Context, jwt, url string, tol int) error 
 	m := f.m(jwt)
 	m.WebhookURL, m.ToleranceBps = &url, tol
 	return nil
+}
+
+func (f *fakeAPI) RotateSecret(_ context.Context, jwt string) (client.RotatedSecret, error) {
+	f.rotations++
+	m := f.m(jwt)
+	m.WebhookSecretVersion++
+	return client.RotatedSecret{Version: m.WebhookSecretVersion, Secret: "sec-" + m.Name}, nil
+}
+
+type fakeMock struct {
+	versions map[string]int
+	secrets  map[string]string
+}
+
+func (m *fakeMock) SecretVersion(_ context.Context, e string) (int, error) { return m.versions[e], nil }
+
+func (m *fakeMock) SetSecret(_ context.Context, e string, v int, s string) error {
+	m.versions[e], m.secrets[e] = v, s
+	return nil
+}
+
+func TestMerchantURLAndSecretSync(t *testing.T) {
+	f, c := newFake(), cfg(t)
+	c.WebhookURL = "http://mock.test:8080/webhook/{name}"
+	mock := &fakeMock{versions: map[string]int{}, secrets: map[string]string{}}
+	c.Mock = mock
+	if _, err := run(t, f, c); err != nil {
+		t.Fatal(err)
+	}
+	if f.rotations != 4 || len(mock.versions) != 4 || mock.versions["m-001"] != 2 || mock.secrets["m-extra-01"] != "sec-m-extra-01" {
+		t.Errorf("rotations %d, mock %v", f.rotations, mock.versions)
+	}
+	if u := *f.merchants["slp_key_m-001"].WebhookURL; u != "http://mock.test:8080/webhook/m-001" {
+		t.Errorf("url %s", u)
+	}
+	// Second run: the mock has the versions, nothing is rotated.
+	res, err := run(t, f, c)
+	if err != nil || f.rotations != 4 || res.Configured != 0 {
+		t.Errorf("rerun: %+v, rotations %d, %v", res, f.rotations, err)
+	}
+	// The mock lost its state: secrets are issued again.
+	mock.versions = map[string]int{}
+	if _, err := run(t, f, c); err != nil || f.rotations != 8 || mock.versions["m-001"] != 3 {
+		t.Errorf("after mock reset: rotations %d, %v", f.rotations, mock.versions)
+	}
 }
 
 func cfg(t *testing.T) Config {

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/mail"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -40,6 +41,9 @@ type Config struct {
 	MaxActiveKeys       int
 	DefaultToleranceBps int
 	MaxToleranceBps     int
+	// HTTPWebhookHosts are the host names (without port) for which a plain http webhook URL is accepted:
+	// in-mesh endpoints, where Istio provides mTLS (SRS 4.1.10). Every other URL must be https.
+	HTTPWebhookHosts []string
 }
 
 // Service implements the use cases UC-06 and UC-07.
@@ -173,7 +177,7 @@ func (s *Service) SetXpub(ctx context.Context, id uuid.UUID, xpub string) (Merch
 
 // SetWebhook stores the webhook URL and the tolerance; a nil tolerance means the default (SRS 4.1.4).
 func (s *Service) SetWebhook(ctx context.Context, id uuid.UUID, webhookURL string, toleranceBps *int) (Merchant, error) {
-	if err := validateWebhookURL(webhookURL); err != nil {
+	if err := validateWebhookURL(webhookURL, s.cfg.HTTPWebhookHosts); err != nil {
 		return Merchant{}, err
 	}
 	tol := s.cfg.DefaultToleranceBps
@@ -196,8 +200,8 @@ func (s *Service) SetWebhook(ctx context.Context, id uuid.UUID, webhookURL strin
 }
 
 // validateWebhookURL accepts an absolute https URL with a host and without whitespace (SRS 4.1.10: the
-// webhook URL is set only here).
-func validateWebhookURL(raw string) error {
+// webhook URL is set only here). A plain http URL is accepted only for a host from httpHosts.
+func validateWebhookURL(raw string, httpHosts []string) error {
 	if len(raw) > maxURLLen {
 		return invalid("webhookUrl", fmt.Sprintf("must be at most %d characters", maxURLLen))
 	}
@@ -205,10 +209,18 @@ func validateWebhookURL(raw string) error {
 		return invalid("webhookUrl", "must not contain whitespace")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.Hostname() == "" || u.Opaque != "" {
+	if err != nil || u.Host == "" || u.Hostname() == "" || u.Opaque != "" {
 		return invalid("webhookUrl", "must be an absolute https URL")
 	}
-	return nil
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if slices.Contains(httpHosts, strings.ToLower(u.Hostname())) {
+			return nil
+		}
+	}
+	return invalid("webhookUrl", "must be an absolute https URL")
 }
 
 // ListKeys returns the active and expiring keys.
