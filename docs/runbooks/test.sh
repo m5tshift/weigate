@@ -32,7 +32,7 @@ need "stand-secrets flag" "$root/infra/stand-secrets/stand-secrets.sh" '--dry-ru
 in_doc 'infra/terraform/talos'
 in_doc "-target='talos_image_factory_schematic.node'"
 in_doc 'iso_urls.auto.tfvars.json'
-in_doc 'extra_iso_urls'
+in_doc 'cloud_init'
 need "talos outputs" "$root/infra/terraform/talos/outputs.tf" 'output "iso_urls"'
 in_doc 'minimal.tfvars.example'
 in_doc 'iso_urls'
@@ -45,7 +45,7 @@ for v in iso_urls winrm_host winrm_password; do
   need "hyperv variables" "$root/infra/terraform/hyperv/variables.tf" "variable \"$v\""
 done
 need "hyperv README" "$root/infra/terraform/hyperv/README.md" '5986'
-need "hyperv variables" "$root/infra/terraform/hyperv/variables.tf" 'variable "extra_iso_urls"'
+need "hyperv variables" "$root/infra/terraform/hyperv/variables.tf" 'variable "cloud_init"'
 
 # Variables of the talos layer are the ones named in the runbook.
 for v in nodes gateway dns install_disk talos_version kubernetes_version config_dir; do

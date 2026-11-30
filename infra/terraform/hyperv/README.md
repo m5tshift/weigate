@@ -11,9 +11,11 @@
 |---|---|
 | `versions.tf`, `providers.tf`, `.terraform.lock.hcl` | версия провайдера и подключение по WinRM |
 | `variables.tf` | входные переменные и их проверки |
-| `host.tf` | каталоги и скачивание ISO на хост |
+| `host.tf` | каталоги, скачивание ISO Talos, подготовка базового VHDX из образа Debian |
+| `scripts/prepare-debian-image.ps1` | исполняется на хосте: скачивает и проверяет образ Debian, собирает из него базовый VHDX |
+| `seed.tf` | seed NoCloud (ISO `CIDATA`) для VM из cloud-образа |
 | `network.tf`, `disks.tf`, `vms.tf` | vSwitch, VHDX, VM |
-| `outputs.tf` | `vm_names`, `vm_macs`, `iso_files` |
+| `outputs.tf` | `vm_names`, `vm_macs`, `iso_files`, `seed_files` |
 | `minimal.tfvars.example`, `full.tfvars.example` | минимальный (SRS 6.4) и полный (SRS 6.1, с `lb-1`, `lb-2`) стенд |
 | `tests/vms.tftest.hcl` | `terraform test` с `mock_provider`: хост не нужен |
 
@@ -27,11 +29,22 @@
   A-F0-9 без разделителей, префикс `02`, уникальный).
 - `iso_urls`: ссылка на ISO узлов Talos (Image Factory, адрес узла вшит в ISO, ADR 0008). Файл
   `iso_urls.auto.tfvars.json` пишет пользователь из вывода `iso_urls` слоя `infra/terraform/talos` (runbook, шаг 1).
-- `extra_iso_urls`: ссылки на ISO остальных VM, вручную. Для `lb-*` это Debian netinst из архива cdimage.
-  Ключи `iso_urls` и `extra_iso_urls` вместе совпадают с ключами `vms` и не пересекаются.
+- `cloud_init`: VM, которые грузятся из cloud-образа Debian без установщика (`lb-*`): `ssh_public_key`, `user` (`debian`),
+  `gateway`, `dns` (по умолчанию шлюз), `prefix_length` (24) и `addresses` (IPv4 по имени VM; MAC берётся из `vms`).
+  Ключи `iso_urls` и `cloud_init.addresses` вместе совпадают с ключами `vms` и не пересекаются. Для стенда без таких VM — `null`.
+- `debian_image`: `url`, `sha512` и `disk_gb` образа Debian 13 genericcloud (`.tar.xz` с raw). По умолчанию закреплён
+  датированный выпуск. Первый диск каждой VM из `cloud_init` должен быть равен `disk_gb` (10): системный диск — копия базового VHDX.
 - `iso_sha256`: необязательная контрольная сумма по URL; если задана, после скачивания проверяется.
 
-ISO сохраняется как `<iso_dir>\<хеш URL>.iso`: одинаковые URL качаются один раз, смена URL даёт новый файл,
+Debian не публикует VHD/VHDX, только raw и qcow2. Поэтому `scripts/prepare-debian-image.ps1` на хосте скачивает `.tar.xz`,
+сверяет SHA512, достаёт `disk.raw` и записывает его в пустой Dynamic VHDX (`<iso_dir>\<имя образа>.vhdx`) через
+`\\.\PhysicalDrive<N>`: `Convert-VHD` из raw с footer даёт ошибку `0xC03A001A`. Готовый VHDX повторно не собирается.
+Системный диск `lb-N` — `hyperv_vhd` с `source` (копия базового VHDX); seed собирает `hyperv_iso_image` из `user-data`,
+`meta-data` и `network-config` (ISO с меткой `CIDATA`, Joliet) и кладёт его как `<iso_dir>\lb-N-seed.iso` в DVD-привод.
+Провайдер `hashicorp/archive` пакует файлы seed в zip, который принимает `hyperv_iso_image`.
+У VM из `cloud_init` `checkpoint_type = "Disabled"`: автоматический checkpoint переносит диск в `.avhdx` и ломает план.
+
+ISO Talos сохраняется как `<iso_dir>\<хеш URL>.iso`: одинаковые URL качаются один раз, смена URL даёт новый файл,
 старые файлы не удаляются.
 
 ## Запуск (пользователь)
@@ -49,8 +62,8 @@ State локальный (`terraform.tfstate`), в Git не попадает; в
 
 ## Порядок загрузки
 
-Диск, затем DVD. Пока диск пуст, VM грузится с ISO; после установки на диск загружается диск, ISO вынимать
-не нужно.
+Диск, затем DVD. Пока диск Talos пуст, VM грузится с ISO; после установки на диск загружается диск, ISO вынимать
+не нужно. У `lb-*` диск загрузочный сразу, DVD с seed читает cloud-init при первой загрузке.
 
 ## Особенности
 
@@ -60,4 +73,7 @@ State локальный (`terraform.tfstate`), в Git не попадает; в
 - `wait_for_ips = false`: у Talos нет интеграционных сервисов Hyper-V, адрес через провайдер не виден.
 - vCPU, память и диски существующей VM меняются только при выключенной VM; размер готового VHDX ресурс не меняет.
 - Провайдер последний раз выпущен в феврале 2024. Если повторный `terraform plan` сразу после применения
-  показывает изменения в `vm_firmware` или `dvd_drives`, это дрейф провайдера.
+  показывает изменения в `vm_firmware` или `dvd_drives`, это дрейф провайдера. Для `vm_firmware` и `vm_processor`
+  задан `ignore_changes` (провайдер читает их иначе, чем записывает): на создание VM они действуют, на изменение нет.
+- Смена seed (адрес, ключ) cloud-init на уже загруженной VM не применяет: VM пересоздаётся
+  (`terraform apply -replace='hyperv_machine_instance.vm["lb-1"]' -replace='hyperv_vhd.disk["lb-1-0"]'`), по одной.

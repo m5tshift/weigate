@@ -87,24 +87,62 @@ variable "iso_urls" {
   }
 
   validation {
-    condition     = toset(concat(keys(var.iso_urls), keys(var.extra_iso_urls))) == toset(keys(var.vms)) && length(setintersection(keys(var.iso_urls), keys(var.extra_iso_urls))) == 0
-    error_message = "iso_urls and extra_iso_urls together must have exactly the keys of vms, without overlap."
+    condition     = toset(concat(keys(var.iso_urls), keys(var.cloud_init == null ? {} : var.cloud_init.addresses))) == toset(keys(var.vms)) && length(setintersection(keys(var.iso_urls), keys(var.cloud_init == null ? {} : var.cloud_init.addresses))) == 0
+    error_message = "iso_urls and cloud_init.addresses together must have exactly the keys of vms, without overlap."
   }
 }
 
-variable "extra_iso_urls" {
-  description = "ISO URL by VM name set by hand for the VMs the talos layer does not cover (lb-*: Debian netinst)."
-  type        = map(string)
-  default     = {}
+variable "cloud_init" {
+  description = "VMs that boot from the Debian cloud image with a NoCloud seed (lb-*), without an installer. addresses: IPv4 by VM name; the MAC comes from vms. Null when the stand has no such VMs."
+  type = object({
+    ssh_public_key = string
+    user           = optional(string, "debian")
+    gateway        = string
+    dns            = optional(list(string), [])
+    prefix_length  = optional(number, 24)
+    addresses      = map(string)
+  })
+  default = null
 
   validation {
-    condition     = alltrue([for u in values(var.extra_iso_urls) : startswith(u, "https://")])
-    error_message = "ISO URLs must be https."
+    condition     = var.cloud_init == null ? true : alltrue([for a in values(var.cloud_init.addresses) : can(cidrhost("${a}/32", 0))])
+    error_message = "cloud_init.addresses must be IPv4 addresses."
+  }
+
+  validation {
+    condition     = var.cloud_init == null ? true : startswith(var.cloud_init.ssh_public_key, "ssh-")
+    error_message = "cloud_init.ssh_public_key must be a public key line (ssh-ed25519 ...)."
+  }
+}
+
+variable "debian_image" {
+  description = "Debian cloud image (genericcloud, raw in tar.xz) and the size of the base VHDX in GB. The system disk of every cloud_init VM is a copy of it, so the first disk of those VMs in vms must equal disk_gb. Debian does not publish VHD/VHDX."
+  type = object({
+    url     = string
+    sha512  = string
+    disk_gb = optional(number, 10)
+  })
+  default = {
+    url    = "https://cloud.debian.org/images/cloud/trixie/20261130-2678/debian-13-genericcloud-amd64-20261130-2678.tar.xz"
+    sha512 = "3a12c401679dadb7c2119a590e69230118ddfecf4641be77af51e05c30c7bf248f5e79419fdd5fc5ef627a8743e06cbf5f8d2d99872367d0b5401f778d79e5ba"
+  }
+
+  validation {
+    condition     = startswith(var.debian_image.url, "https://") && endswith(var.debian_image.url, ".tar.xz")
+    error_message = "debian_image.url must be an https link to a .tar.xz."
+  }
+
+  validation {
+    condition = alltrue([
+      for name, vm in var.vms : vm.disks[0] == var.debian_image.disk_gb
+      if var.cloud_init != null && contains(keys(var.cloud_init.addresses), name)
+    ])
+    error_message = "The first disk of every cloud_init VM must equal debian_image.disk_gb."
   }
 }
 
 variable "iso_sha256" {
-  description = "Optional SHA256 of the ISO by URL. When set, the download is verified."
+  description = "Optional SHA256 of the Talos ISO by URL. When set, the download is verified."
   type        = map(string)
   default     = {}
 }

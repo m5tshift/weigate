@@ -10,6 +10,8 @@ resource "hyperv_machine_instance" "vm" {
   automatic_start_action = "Start"
   automatic_stop_action  = "ShutDown"
   state                  = "Running"
+  # Cloud VMs are stateless: an automatic checkpoint would move the disk to an .avhdx and drift from the state.
+  checkpoint_type = contains(keys(local.cloud_vms), each.key) ? "Disabled" : null
 
   vm_firmware {
     enable_secure_boot = "Off"
@@ -40,7 +42,8 @@ resource "hyperv_machine_instance" "vm" {
   dvd_drives {
     controller_number   = 0
     controller_location = length(each.value.disks)
-    path                = local.iso_file[local.all_iso_urls[each.key]]
+    resource_pool_name  = "Primordial"
+    path                = contains(keys(local.cloud_vms), each.key) ? hyperv_iso_image.seed[each.key].destination_iso_file_path : local.iso_file[var.iso_urls[each.key]]
   }
 
   network_adaptors {
@@ -54,7 +57,9 @@ resource "hyperv_machine_instance" "vm" {
   depends_on = [hyperv_vhd.disk, terraform_data.iso]
 
   # Avoid stopping/restarting running VMs on subsequent applies.
+  # The provider reads firmware and processor back differently from what it sends (boot_order type,
+  # vm_processor block): ignoring them keeps plan clean; they still apply on create.
   lifecycle {
-    ignore_changes = [state]
+    ignore_changes = [state, vm_firmware, vm_processor]
   }
 }
