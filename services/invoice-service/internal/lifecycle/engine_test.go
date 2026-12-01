@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/m5tshift/weigate/pkg/kafka"
 	"github.com/m5tshift/weigate/services/invoice-service/internal/invoice"
@@ -457,5 +460,95 @@ func TestEngineUSDTInvoice(t *testing.T) {
 	h.wantTypes(EventDetected, EventConfirming, EventPaid)
 	if got, _ := h.store.Record(testID); got.Status != invoice.StatusPaid || got.Received.String() != "10000000" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// countingStore counts the calls of Load and Save and the invoices they carry.
+type countingStore struct {
+	*MemStore
+	loads, saves  int
+	loaded, saved []int
+}
+
+type countingTx struct {
+	Tx
+	s *countingStore
+}
+
+func (s *countingStore) Chain(ctx context.Context, chainID int64, exclusive bool, fn func(Tx) error) error {
+	return s.MemStore.Chain(ctx, chainID, exclusive, func(tx Tx) error { return fn(countingTx{tx, s}) })
+}
+
+func (t countingTx) Load(ctx context.Context, ids []uuid.UUID) ([]Loaded, error) {
+	t.s.loads++
+	t.s.loaded = append(t.s.loaded, len(ids))
+	return t.Tx.Load(ctx, ids)
+}
+
+func (t countingTx) Save(ctx context.Context, cs []Change) error {
+	t.s.saves++
+	t.s.saved = append(t.s.saved, len(cs))
+	return t.Tx.Save(ctx, cs)
+}
+
+// A block evaluates all watched invoices with one Load and one Save, not a round trip per invoice: with hundreds of
+// invoices in CONFIRMING the chain.blocks consumer fell behind the chain (2 s blocks) under the 8.1 load.
+func TestEngineBlockLoadsAndSavesInBulk(t *testing.T) {
+	codec, err := kafka.NewCodec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &countingStore{MemStore: NewMemStore(codec)}
+	e, err := NewEngine(st, nil, EngineConfig{Config: testCfg, ChainID: testChain, KeepBlocks: 16,
+		Now: func() time.Time { return base }}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 50
+	ids := make([]uuid.UUID, n)
+	for i := range ids {
+		rec := newRecord(1000)
+		rec.ID = uuid.New()
+		rec.Address = fmt.Sprintf("0x%040x", i+1)
+		st.AddInvoice(rec)
+		ids[i] = rec.ID
+	}
+	ctx := context.Background()
+	offset := int64(0)
+	newHead := func(n uint64, at time.Duration) {
+		t.Helper()
+		offset++
+		if err := e.NewHead(ctx, offset, head(0, n, at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newHead(99, 0)
+	for i := range ids {
+		te := transferEv(0, 100, time.Minute, 1000, i)
+		te.To = fmt.Sprintf("0x%040x", i+1)
+		if err := e.Transfer(ctx, te); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.loads, st.saves, st.loaded, st.saved = 0, 0, nil, nil
+	for i := range testCfg.Confirmations {
+		newHead(100+uint64(i), time.Minute+time.Duration(i)*2*time.Second) //nolint:gosec // i < Confirmations.
+	}
+	blocks := testCfg.Confirmations
+	if st.loads != blocks || st.saves != blocks {
+		t.Fatalf("%d loads and %d saves for %d blocks", st.loads, st.saves, blocks)
+	}
+	for i := range blocks {
+		if st.loaded[i] != n || st.saved[i] != n {
+			t.Fatalf("block %d: loaded %d, saved %d invoices, want %d", i, st.loaded[i], st.saved[i], n)
+		}
+	}
+	for _, id := range ids {
+		if rec, _ := st.Record(id); rec.Status != invoice.StatusPaid || rec.Watch {
+			t.Fatalf("invoice %s: %s, watch %v", id, rec.Status, rec.Watch)
+		}
+	}
+	if evs := st.Events(); len(evs) != 3*n {
+		t.Fatalf("%d events, want %d", len(evs), 3*n)
 	}
 }

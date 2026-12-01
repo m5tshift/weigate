@@ -340,3 +340,52 @@ func TestLifecycleStore(t *testing.T) {
 		t.Fatalf("large transfer %+v %v", got, err)
 	}
 }
+
+// TestLifecycleStoreBulk evaluates many watched invoices in one block on PostgreSQL: the bulk Load locks and reads
+// every invoice with its own transfers (two of them for some invoices), and the batched Save writes all states,
+// roles and outbox events, so each invoice gets exactly its own events.
+func TestLifecycleStoreBulk(t *testing.T) {
+	ctx := ctxT(t)
+	h, mid := newHarness(t)
+	chainID := 40000 + chainRuns.Add(1)
+	e := newEngine(t, h, chainID)
+	t0 := time.Now().Add(-time.Minute)
+	const base = 2000
+	if err := e.NewHead(ctx, 0, newHead(chainID, "b", base, t0)); err != nil {
+		t.Fatal(err)
+	}
+	invs := make([]invoice.Invoice, 40)
+	for i := range invs {
+		invs[i] = lcInvoice(t, h, mid, fmt.Sprintf("bulk-%d", i))
+		half := new(big.Int).Rsh(invs[i].Amount, 1)
+		parts := []*big.Int{invs[i].Amount}
+		if i%2 == 0 {
+			parts = []*big.Int{half, new(big.Int).Sub(invs[i].Amount, half)}
+		}
+		for j, amount := range parts {
+			if err := e.Transfer(ctx, transferTo(chainID, invs[i], "b", base+1, t0, amount, j)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for n := range lcConfig.Confirmations {
+		if err := e.NewHead(ctx, int64(n)+1, newHead(chainID, "b", base+1+uint64(n), //nolint:gosec // n < Confirmations.
+			t0.Add(time.Duration(n+1)*2*time.Second))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, inv := range invs {
+		got, err := h.store.Get(ctx, mid, inv.ID)
+		if err != nil || got.Status != invoice.StatusPaid || got.Received.Cmp(inv.Amount) != 0 || got.Sequence != 4 {
+			t.Fatalf("invoice %s: %+v %v", inv.ID, got, err)
+		}
+		if evs := eventTypes(outboxEvents(t, inv.ID)); evs != "invoice.created#1 invoice.detected#2 invoice.confirming#3 invoice.paid#4" {
+			t.Fatalf("invoice %s: events %q", inv.ID, evs)
+		}
+		var counted int
+		if err := pg.Pool().QueryRow(ctx, `SELECT count(*) FROM transfers WHERE invoice_id = $1 AND role = 'counted'`,
+			inv.ID).Scan(&counted); err != nil || counted == 0 {
+			t.Fatalf("invoice %s: %d counted transfers, %v", inv.ID, counted, err)
+		}
+	}
+}

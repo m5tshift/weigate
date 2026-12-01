@@ -74,10 +74,26 @@ type Tx interface {
 	Orphan(ctx context.Context, from uint64) ([]uuid.UUID, error)
 	// Due returns the invoices to evaluate on every block (Watch) and those whose Deadline is before now.
 	Due(ctx context.Context, now time.Time) ([]uuid.UUID, error)
-	// Load locks the invoice and returns it with its transfers.
-	Load(ctx context.Context, id uuid.UUID) (Record, []Transfer, error)
-	// Save writes the invoice, the changed transfers and the events (to the outbox).
-	Save(ctx context.Context, rec Record, changed []Transfer, events []kafka.Event) error
+	// Load locks the invoices in the order of ids and returns them with their transfers, in that order. A block
+	// evaluates every watched invoice, so the store reads them all in a fixed number of queries.
+	Load(ctx context.Context, ids []uuid.UUID) ([]Loaded, error)
+	// Save writes the invoices, their changed transfers and their events (to the outbox). The store may send
+	// the writes in one round trip: nothing in the transaction reads them back.
+	Save(ctx context.Context, changes []Change) error
+}
+
+// Loaded is an invoice with its transfers.
+type Loaded struct {
+	Record    Record
+	Transfers []Transfer
+}
+
+// Change is what an evaluation writes for one invoice: the new state, the transfers whose role changed and the
+// invoice.* events.
+type Change struct {
+	Record  Record
+	Changed []Transfer
+	Events  []kafka.Event
 }
 
 // NewHead is the data of chain.new_head.
@@ -402,43 +418,49 @@ func sameAsset(a, b invoice.Asset) bool {
 	return a.Kind == b.Kind && strings.EqualFold(a.Contract, b.Contract)
 }
 
-// evaluate runs Evaluate for the invoices in id order (a stable lock order) and saves what changed.
+// evaluate runs Evaluate for the invoices, locked in id order (a stable lock order), and saves what changed.
+// The invoices are loaded and saved in bulk: a block evaluates every watched invoice, and a round trip per
+// invoice made the chain.blocks consumer fall behind the chain under load.
 func (e *Engine) evaluate(ctx context.Context, tx Tx, ids map[uuid.UUID]bool, chain Chain, out *[]changed) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	sorted := make([]uuid.UUID, 0, len(ids))
 	for id := range ids {
 		sorted = append(sorted, id)
 	}
 	sort.Slice(sorted, func(i, j int) bool { return bytes.Compare(sorted[i][:], sorted[j][:]) < 0 })
+	loaded, err := tx.Load(ctx, sorted)
+	if err != nil {
+		return err
+	}
 	now := e.cfg.Now()
-	for _, id := range sorted {
-		rec, ts, err := tx.Load(ctx, id)
-		if err != nil {
-			return err
-		}
-		res := Evaluate(e.cfg.Config, rec, ts, chain)
-		if len(res.Transitions) == 0 && len(res.Changed) == 0 && sameSchedule(rec, res.Record) {
+	var changes []Change
+	for _, l := range loaded {
+		res := Evaluate(e.cfg.Config, l.Record, l.Transfers, chain)
+		if len(res.Transitions) == 0 && len(res.Changed) == 0 && sameSchedule(l.Record, res.Record) {
 			continue
 		}
-		events := make([]kafka.Event, len(res.Transitions))
+		c := Change{Record: res.Record, Events: make([]kafka.Event, len(res.Transitions))}
 		types := make([]string, len(res.Transitions))
 		for i, tr := range res.Transitions {
-			if events[i], err = NewEvent(res.Record.Invoice, tr, now); err != nil {
+			if c.Events[i], err = NewEvent(res.Record.Invoice, tr, now); err != nil {
 				return err
 			}
 			types[i] = tr.Type
 		}
-		changedTs := make([]Transfer, len(res.Changed))
-		for i, k := range res.Changed {
-			changedTs[i] = res.Transfers[k]
+		for _, k := range res.Changed {
+			c.Changed = append(c.Changed, res.Transfers[k])
 		}
-		if err := tx.Save(ctx, res.Record, changedTs, events); err != nil {
-			return err
-		}
+		changes = append(changes, c)
 		if len(types) > 0 {
 			*out = append(*out, changed{rec: res.Record, types: types})
 		}
 	}
-	return nil
+	if len(changes) == 0 {
+		return nil
+	}
+	return tx.Save(ctx, changes)
 }
 
 func sameSchedule(a, b Record) bool {

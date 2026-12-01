@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/m5tshift/weigate/pkg/kafka"
@@ -251,42 +252,70 @@ func (t *pgTx) ids(ctx context.Context, what, sql string, args ...any) ([]uuid.U
 	return out, nil
 }
 
-func (t *pgTx) Load(ctx context.Context, id uuid.UUID) (lifecycle.Record, []lifecycle.Transfer, error) {
-	var (
-		rec              lifecycle.Record
-		paidAt, deadline *time.Time
-		err              error
-	)
-	rec.Invoice, err = scanInvoice(t.tx.QueryRow(ctx, `SELECT `+invoiceColumns+`,
+// Load implements lifecycle.Tx. The invoices are locked in id order, the order of ORDER BY under FOR UPDATE, and
+// read with their transfers in two queries whatever their number.
+func (t *pgTx) Load(ctx context.Context, ids []uuid.UUID) ([]lifecycle.Loaded, error) {
+	rows, err := t.tx.Query(ctx, `SELECT `+invoiceColumns+`,
 (SELECT tolerance_bps FROM merchants WHERE merchants.id = invoices.merchant_id), paid_at, watch, deadline
-FROM invoices WHERE id = $1 FOR UPDATE`, id), &rec.ToleranceBps, &paidAt, &rec.Watch, &deadline)
+FROM invoices WHERE id = ANY($1) ORDER BY id FOR UPDATE`, ids)
 	if err != nil {
-		return lifecycle.Record{}, nil, err
+		return nil, fmt.Errorf("store: read invoices: %w", err)
 	}
-	rec.PaidAt, rec.Deadline = timeOf(paidAt), timeOf(deadline)
-	rows, err := t.tx.Query(ctx, `SELECT block_number, block_hash, block_time, tx_hash, log_index, amount::text,
-asset_kind, COALESCE(asset_contract, ''), asset_decimals, canonical, role, grace_until
-FROM transfers WHERE invoice_id = $1`, id)
-	if err != nil {
-		return lifecycle.Record{}, nil, fmt.Errorf("store: read transfers: %w", err)
-	}
-	defer rows.Close()
-	var ts []lifecycle.Transfer
+	byID := make(map[uuid.UUID]*lifecycle.Loaded, len(ids))
 	for rows.Next() {
 		var (
+			l                lifecycle.Loaded
+			paidAt, deadline *time.Time
+		)
+		if l.Record.Invoice, err = scanInvoice(rows, &l.Record.ToleranceBps, &paidAt, &l.Record.Watch, &deadline); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		l.Record.PaidAt, l.Record.Deadline = timeOf(paidAt), timeOf(deadline)
+		byID[l.Record.ID] = &l
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read invoices: %w", err)
+	}
+	if err := t.loadTransfers(ctx, ids, byID); err != nil {
+		return nil, err
+	}
+	out := make([]lifecycle.Loaded, 0, len(ids))
+	for _, id := range ids {
+		l, ok := byID[id]
+		if !ok {
+			return nil, fmt.Errorf("store: invoice %s: %w", id, invoice.ErrNotFound)
+		}
+		out = append(out, *l)
+	}
+	return out, nil
+}
+
+func (t *pgTx) loadTransfers(ctx context.Context, ids []uuid.UUID, byID map[uuid.UUID]*lifecycle.Loaded) error {
+	rows, err := t.tx.Query(ctx, `SELECT invoice_id, block_number, block_hash, block_time, tx_hash, log_index, amount::text,
+asset_kind, COALESCE(asset_contract, ''), asset_decimals, canonical, role, grace_until
+FROM transfers WHERE invoice_id = ANY($1)`, ids)
+	if err != nil {
+		return fmt.Errorf("store: read transfers: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			id         uuid.UUID
 			tr         lifecycle.Transfer
 			number, li int64
 			amount     string
 			role       string
 			graceUntil *time.Time
 		)
-		if err := rows.Scan(&number, &tr.BlockHash, &tr.BlockTime, &tr.TxHash, &li, &amount, &tr.Asset.Kind,
+		if err := rows.Scan(&id, &number, &tr.BlockHash, &tr.BlockTime, &tr.TxHash, &li, &amount, &tr.Asset.Kind,
 			&tr.Asset.Contract, &tr.Asset.Decimals, &tr.Canonical, &role, &graceUntil); err != nil {
-			return lifecycle.Record{}, nil, fmt.Errorf("store: read transfer: %w", err)
+			return fmt.Errorf("store: read transfer: %w", err)
 		}
 		var ok bool
 		if tr.Amount, ok = new(big.Int).SetString(amount, 10); !ok {
-			return lifecycle.Record{}, nil, fmt.Errorf("store: transfer %s: invalid amount %q", tr.TxHash, amount)
+			return fmt.Errorf("store: transfer %s: invalid amount %q", tr.TxHash, amount)
 		}
 		tr.BlockNumber = uint64(number) //nolint:gosec // CHECK: block_number >= 0.
 		tr.BlockTime = tr.BlockTime.UTC()
@@ -294,34 +323,52 @@ FROM transfers WHERE invoice_id = $1`, id)
 			tr.LogIndex = &li
 		}
 		tr.Role, tr.GraceUntil = lifecycle.Role(role), timeOf(graceUntil)
-		ts = append(ts, tr)
+		if l := byID[id]; l != nil {
+			l.Transfers = append(l.Transfers, tr)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return lifecycle.Record{}, nil, fmt.Errorf("store: read transfers: %w", err)
-	}
-	return rec, ts, nil
-}
-
-func (t *pgTx) Save(ctx context.Context, rec lifecycle.Record, changed []lifecycle.Transfer, events []kafka.Event) error {
-	if _, err := t.tx.Exec(ctx, `UPDATE invoices SET status = $2, sequence = $3, confirmations = $4,
-received_amount = $5::numeric, overpaid = $6, paid_at = $7, watch = $8, deadline = $9, updated_at = $10 WHERE id = $1`,
-		rec.ID, string(rec.Status), rec.Sequence, rec.Confirmations, rec.Received.String(), rec.Overpaid,
-		nullTime(rec.PaidAt), rec.Watch, nullTime(rec.Deadline), t.now().UTC()); err != nil {
-		return fmt.Errorf("store: update invoice: %w", err)
-	}
-	for _, tr := range changed {
-		if _, err := t.tx.Exec(ctx, `UPDATE transfers SET role = $4, grace_until = $5
-WHERE block_hash = $1 AND tx_hash = $2 AND log_index = $3`, tr.BlockHash, tr.TxHash, logIndex(tr.LogIndex),
-			string(tr.Role), nullTime(tr.GraceUntil)); err != nil {
-			return fmt.Errorf("store: update transfer: %w", err)
-		}
-	}
-	for _, ev := range events {
-		if err := outbox.Add(ctx, t.tx, t.codec, invoice.TopicInvoices, ev); err != nil {
-			return err
-		}
+		return fmt.Errorf("store: read transfers: %w", err)
 	}
 	return nil
+}
+
+// Save implements lifecycle.Tx: every write of the changes goes in one pipelined batch.
+func (t *pgTx) Save(ctx context.Context, changes []lifecycle.Change) error {
+	b := &pgx.Batch{}
+	q := batchExecer{b}
+	for _, c := range changes {
+		rec := c.Record
+		b.Queue(`UPDATE invoices SET status = $2, sequence = $3, confirmations = $4, received_amount = $5::numeric,
+overpaid = $6, paid_at = $7, watch = $8, deadline = $9, updated_at = $10 WHERE id = $1`,
+			rec.ID, string(rec.Status), rec.Sequence, rec.Confirmations, rec.Received.String(), rec.Overpaid,
+			nullTime(rec.PaidAt), rec.Watch, nullTime(rec.Deadline), t.now().UTC())
+		for _, tr := range c.Changed {
+			b.Queue(`UPDATE transfers SET role = $4, grace_until = $5
+WHERE block_hash = $1 AND tx_hash = $2 AND log_index = $3`, tr.BlockHash, tr.TxHash, logIndex(tr.LogIndex),
+				string(tr.Role), nullTime(tr.GraceUntil))
+		}
+		for _, ev := range c.Events {
+			if err := outbox.Add(ctx, q, t.codec, invoice.TopicInvoices, ev); err != nil {
+				return err
+			}
+		}
+	}
+	if b.Len() == 0 {
+		return nil
+	}
+	if err := t.tx.SendBatch(ctx, b).Close(); err != nil {
+		return fmt.Errorf("store: save invoices: %w", err)
+	}
+	return nil
+}
+
+// batchExecer queues the statements of outbox.Add into a batch instead of running them.
+type batchExecer struct{ b *pgx.Batch }
+
+func (q batchExecer) Exec(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	q.b.Queue(sql, args...)
+	return pgconn.CommandTag{}, nil
 }
 
 func logIndex(li *int64) int64 {
