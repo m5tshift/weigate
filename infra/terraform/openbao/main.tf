@@ -132,7 +132,7 @@ resource "vault_policy" "eso_read" {
     path "secret/data/valkey/*"       { capabilities = ["read"] }
     path "secret/data/anvil/*"        { capabilities = ["read"] }
     path "secret/data/payer-keys/*"   { capabilities = ["read"] }
-    path "secret/data/ci/*"           { capabilities = ["read"] }
+    path "secret/data/ci/github"      { capabilities = ["read"] }
     path "database/static-creds/*"    { capabilities = ["read"] }
   EOT
 }
@@ -179,4 +179,39 @@ resource "vault_kubernetes_auth_backend_role" "webhook_service" {
   bound_service_account_namespaces = [local.apps_namespace]
   token_policies                   = [vault_policy.webhook_service.name]
   token_ttl                        = 3600
+}
+
+# GitHub Actions OIDC (ADR 0009): the gitops job of build.yml logs in with its OIDC token and reads the deploy key.
+resource "vault_jwt_auth_backend" "github_actions" {
+  path               = "github-actions"
+  type               = "jwt"
+  description        = "GitHub Actions OIDC"
+  oidc_discovery_url = var.github_oidc_issuer
+  bound_issuer       = var.github_oidc_issuer
+}
+
+resource "vault_policy" "ci_gitops" {
+  name   = "ci-gitops"
+  policy = <<-EOT
+    path "secret/data/ci/gitops" { capabilities = ["read"] }
+  EOT
+}
+
+# Only the gitops job of build.yml on main of this repository, started by push or by hand.
+resource "vault_jwt_auth_backend_role" "weigate_gitops" {
+  backend         = vault_jwt_auth_backend.github_actions.path
+  role_name       = "weigate-gitops"
+  role_type       = "jwt"
+  user_claim      = "job_workflow_ref"
+  bound_audiences = [var.github_oidc_audience]
+  bound_claims = {
+    repository_id    = var.github_repository_id
+    ref              = var.github_ref
+    job_workflow_ref = var.github_job_workflow_ref
+    event_name       = "push,workflow_dispatch"
+  }
+  token_policies = [vault_policy.ci_gitops.name]
+  token_ttl      = 300
+  token_max_ttl  = 300
+  token_num_uses = 1
 }

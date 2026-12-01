@@ -1,6 +1,8 @@
 # Image and OCI chart build after merge (SRS CI-5.1, CI-5.2, CI-5.3) on the full stand (SRS 6.3):
 # self-hosted ARC runners in namespace ci, rootless BuildKit sidecar, local Zot registry,
-# image.tag and chart targetRevision in weigate-gitops updated with a deploy key.
+# image.tag and chart targetRevision in weigate-gitops updated with a deploy key. The gitops job reads the key from
+# OpenBao (secret/ci/gitops) after a GitHub OIDC login (ADR 0009); until the cutover the repository secret
+# GITOPS_DEPLOY_KEY is the fallback when OpenBao is unreachable or refuses the login.
 # Only components affected by the push are rebuilt (AGENTS.md, "Сборка образов"); a manual run rebuilds all.
 name: build
 
@@ -148,18 +150,33 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      id-token: write  # OIDC token for the OpenBao login (auth/github-actions, role weigate-gitops)
+    env:
+      OPENBAO_ADDR: http://openbao.secrets.svc:8200
     steps:
       # Full history: a run of an older commit must not roll a tag back (bump-gitops-tags.sh).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Deploy key from OpenBao
+        id: bao
+        continue-on-error: true
+        run: .github/scripts/openbao-gitops-key.sh
+      - name: Deploy key source
+        env:
+          SOURCE: ${{ steps.bao.outputs.source || 'github-secret' }}
+        run: |
+          echo "deploy key source: $SOURCE"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/weigate-gitops
           ref: main
           path: .gitops
-          ssh-key: ${{ secrets.GITOPS_DEPLOY_KEY }}
+          ssh-key: ${{ steps.bao.outputs.deploy-key || secrets.GITOPS_DEPLOY_KEY }}
+      # Proves write access of the key before anything is changed.
+      - name: Check push access to weigate-gitops
+        run: git -C .gitops push --dry-run origin HEAD:main
       - name: Install yq
         run: |
           if command -v yq >/dev/null 2>&1; then exit 0; fi
