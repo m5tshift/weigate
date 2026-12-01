@@ -95,7 +95,8 @@ runbook-check:
 	else echo "runbook-check: shellcheck not installed, skipping it"; fi; \
 	docs/runbooks/test.sh
 
-# .github: actionlint (with shellcheck of run: blocks) and dry runs of the image build scripts; needs git and yq.
+# .github: actionlint (with shellcheck of run: blocks) and dry runs of the image build scripts and of the OpenBao
+# deploy key script against a fake curl; needs git, yq and jq.
 ci-check:
 	@set -e; \
 	if command -v actionlint >/dev/null; then actionlint; \
@@ -107,7 +108,8 @@ ci-check:
 	.github/scripts/changed-components_test.sh; \
 	.github/scripts/changed-charts_test.sh; \
 	.github/scripts/bump-gitops-tags_test.sh; \
-	.github/scripts/bump-gitops-charts_test.sh
+	.github/scripts/bump-gitops-charts_test.sh; \
+	.github/scripts/openbao-gitops-key_test.sh
 
 # testkit/erc20: forge test; forge-std is fetched into the git-ignored lib/ on first run, needs foundry and network.
 erc20-test:

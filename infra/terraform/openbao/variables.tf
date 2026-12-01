@@ -89,3 +89,33 @@ variable "payer_keys" {
   sensitive   = true
   default     = ""
 }
+
+variable "github_oidc_issuer" {
+  description = "Issuer and discovery URL of GitHub Actions OIDC tokens (auth mount github-actions)"
+  type        = string
+  default     = "https://token.actions.githubusercontent.com"
+}
+
+variable "github_oidc_audience" {
+  description = "Audience the build workflow requests for its OIDC token"
+  type        = string
+  default     = "openbao"
+}
+
+variable "github_repository_id" {
+  description = "Numeric ID of m5tshift/weigate (gh api repos/m5tshift/weigate --jq .id); survives a rename of the repository"
+  type        = string
+  default     = "1458763476"
+}
+
+variable "github_ref" {
+  description = "Git ref allowed to read the gitops deploy key"
+  type        = string
+  default     = "refs/heads/main"
+}
+
+variable "github_job_workflow_ref" {
+  description = "Workflow allowed to read the gitops deploy key (claim job_workflow_ref)"
+  type        = string
+  default     = "m5tshift/weigate/.github/workflows/build.yml@refs/heads/main"
+}

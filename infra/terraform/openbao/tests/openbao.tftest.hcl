@@ -41,8 +41,12 @@ run "kubernetes_auth_and_policies" {
     error_message = "kubernetes auth role external-secrets in namespace secrets expected"
   }
   assert {
-    condition     = strcontains(vault_policy.eso_read.policy, "secret/data/garage/*") && strcontains(vault_policy.eso_read.policy, "secret/data/clickhouse/*") && strcontains(vault_policy.eso_read.policy, "secret/data/mongodb/*") && strcontains(vault_policy.eso_read.policy, "secret/data/valkey/*") && strcontains(vault_policy.eso_read.policy, "secret/data/anvil/*") && strcontains(vault_policy.eso_read.policy, "secret/data/payer-keys/*") && strcontains(vault_policy.eso_read.policy, "secret/data/ci/*")
-    error_message = "eso-read must read garage/*, clickhouse/*, mongodb/*, valkey/*, anvil/*, payer-keys/* and ci/*"
+    condition     = strcontains(vault_policy.eso_read.policy, "secret/data/garage/*") && strcontains(vault_policy.eso_read.policy, "secret/data/clickhouse/*") && strcontains(vault_policy.eso_read.policy, "secret/data/mongodb/*") && strcontains(vault_policy.eso_read.policy, "secret/data/valkey/*") && strcontains(vault_policy.eso_read.policy, "secret/data/anvil/*") && strcontains(vault_policy.eso_read.policy, "secret/data/payer-keys/*") && strcontains(vault_policy.eso_read.policy, "secret/data/ci/github")
+    error_message = "eso-read must read garage/*, clickhouse/*, mongodb/*, valkey/*, anvil/*, payer-keys/* and ci/github"
+  }
+  assert {
+    condition     = !strcontains(vault_policy.eso_read.policy, "secret/data/ci/*") && !strcontains(vault_policy.eso_read.policy, "ci/gitops")
+    error_message = "eso-read must not read the gitops deploy key (ci/gitops)"
   }
   assert {
     condition     = !strcontains(vault_policy.webhook_service.policy, "create") && strcontains(vault_policy.merchant_service.policy, "secret/data/webhook/*")
@@ -98,5 +102,35 @@ run "static_roles_full_and_managed_secrets" {
   assert {
     condition     = length(vault_kv_secret_v2.garage_core) == 1 && length(vault_kv_secret_v2.garage_keys) == 1 && length(vault_kv_secret_v2.grafana_admin) == 1 && length(vault_kv_secret_v2.mongodb_users) == 1 && length(vault_kv_secret_v2.valkey_users) == 1 && length(vault_kv_secret_v2.clickhouse_users) == 1 && length(vault_kv_secret_v2.ci_github) == 1 && length(vault_kv_secret_v2.anvil_mnemonic) == 1 && length(vault_kv_secret_v2.payer_keys) == 1
     error_message = "All initial KV v2 secrets must be planned"
+  }
+}
+
+run "github_actions_jwt" {
+  command = plan
+
+  assert {
+    condition     = vault_jwt_auth_backend.github_actions.path == "github-actions" && vault_jwt_auth_backend.github_actions.type == "jwt" && vault_jwt_auth_backend.github_actions.oidc_discovery_url == "https://token.actions.githubusercontent.com" && vault_jwt_auth_backend.github_actions.bound_issuer == "https://token.actions.githubusercontent.com"
+    error_message = "JWT auth mount github-actions with the GitHub Actions OIDC issuer expected"
+  }
+  assert {
+    condition     = trimspace(vault_policy.ci_gitops.policy) == "path \"secret/data/ci/gitops\" { capabilities = [\"read\"] }"
+    error_message = "ci-gitops must only read secret/data/ci/gitops"
+  }
+  assert {
+    condition     = vault_jwt_auth_backend_role.weigate_gitops.role_type == "jwt" && vault_jwt_auth_backend_role.weigate_gitops.user_claim == "job_workflow_ref" && vault_jwt_auth_backend_role.weigate_gitops.bound_audiences == toset(["openbao"])
+    error_message = "role weigate-gitops: jwt, user_claim job_workflow_ref, audience openbao"
+  }
+  assert {
+    condition = vault_jwt_auth_backend_role.weigate_gitops.bound_claims == tomap({
+      repository_id    = "1458763476"
+      ref              = "refs/heads/main"
+      job_workflow_ref = "m5tshift/weigate/.github/workflows/build.yml@refs/heads/main"
+      event_name       = "push,workflow_dispatch"
+    })
+    error_message = "role weigate-gitops must be bound to build.yml on main of m5tshift/weigate, push or workflow_dispatch"
+  }
+  assert {
+    condition     = vault_jwt_auth_backend_role.weigate_gitops.token_policies == toset(["ci-gitops"]) && vault_jwt_auth_backend_role.weigate_gitops.token_ttl == 300 && vault_jwt_auth_backend_role.weigate_gitops.token_max_ttl == 300 && vault_jwt_auth_backend_role.weigate_gitops.token_num_uses == 1
+    error_message = "role weigate-gitops: policy ci-gitops only, single-use token for 5 min"
   }
 }
