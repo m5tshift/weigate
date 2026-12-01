@@ -191,36 +191,42 @@ func (t memTx) Due(_ context.Context, now time.Time) ([]uuid.UUID, error) {
 	return ids, nil
 }
 
-func (t memTx) Load(_ context.Context, id uuid.UUID) (Record, []Transfer, error) {
-	r, ok := t.s.d.invoices[id]
-	if !ok {
-		return Record{}, nil, fmt.Errorf("lifecycle: invoice %s not found", id)
+func (t memTx) Load(_ context.Context, ids []uuid.UUID) ([]Loaded, error) {
+	out := make([]Loaded, 0, len(ids))
+	for _, id := range ids {
+		r, ok := t.s.d.invoices[id]
+		if !ok {
+			return nil, fmt.Errorf("lifecycle: invoice %s not found", id)
+		}
+		out = append(out, Loaded{Record: r, Transfers: append([]Transfer(nil), t.s.d.transfers[id]...)})
 	}
-	return r, append([]Transfer(nil), t.s.d.transfers[id]...), nil
+	return out, nil
 }
 
-func (t memTx) Save(_ context.Context, rec Record, changed []Transfer, events []kafka.Event) error {
+func (t memTx) Save(_ context.Context, changes []Change) error {
 	if t.s.Fail != nil {
 		if err := t.s.Fail(); err != nil {
 			return err
 		}
 	}
-	for _, ev := range events {
-		if t.s.codec != nil {
-			if _, err := t.s.codec.Encode(ev); err != nil {
-				return err
+	for _, ch := range changes {
+		for _, ev := range ch.Events {
+			if t.s.codec != nil {
+				if _, err := t.s.codec.Encode(ev); err != nil {
+					return err
+				}
 			}
 		}
-	}
-	t.s.d.invoices[rec.ID] = rec
-	ts := t.s.d.transfers[rec.ID]
-	for _, c := range changed {
-		for i := range ts {
-			if ts[i].Key() == c.Key() {
-				ts[i].Role, ts[i].GraceUntil = c.Role, c.GraceUntil
+		t.s.d.invoices[ch.Record.ID] = ch.Record
+		ts := t.s.d.transfers[ch.Record.ID]
+		for _, c := range ch.Changed {
+			for i := range ts {
+				if ts[i].Key() == c.Key() {
+					ts[i].Role, ts[i].GraceUntil = c.Role, c.GraceUntil
+				}
 			}
 		}
+		t.s.d.events = append(t.s.d.events, ch.Events...)
 	}
-	t.s.d.events = append(t.s.d.events, events...)
 	return nil
 }
