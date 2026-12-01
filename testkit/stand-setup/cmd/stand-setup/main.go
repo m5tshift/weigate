@@ -99,6 +99,8 @@ func run(args []string) error {
 // (the gateway certificate is issued by the stand CA); resolve ("host=ip") replaces DNS for one host.
 func httpClient(caFile, resolve string) (*http.Client, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	// Below `timeout client`/`timeout server` (60 s) of the HAProxy in front of the gateway.
+	tr.IdleConnTimeout = 30 * time.Second
 	if caFile != "" {
 		pem, err := os.ReadFile(caFile) //nolint:gosec // path is an operator-supplied argument
 		if err != nil {

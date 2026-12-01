@@ -183,3 +183,26 @@ func TestBadURL(t *testing.T) {
 		t.Fatal("want error")
 	}
 }
+
+func TestIdleConnectionsClosedBeforeRetryWait(t *testing.T) {
+	var n atomic.Int32
+	var addrs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		addrs = append(addrs, r.RemoteAddr)
+		if n.Add(1) == 1 {
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(429)
+			return
+		}
+		_, _ = w.Write([]byte(`{"accessToken":"j"}`))
+	}))
+	t.Cleanup(srv.Close)
+	c := New(srv.URL, nil)
+	c.Sleep = func(context.Context, time.Duration) error { return nil }
+	if _, err := c.Token(context.Background(), "k"); err != nil {
+		t.Fatal(err)
+	}
+	if len(addrs) != 2 || addrs[0] == addrs[1] {
+		t.Fatalf("retry reused the connection from before the wait: %v", addrs)
+	}
+}
