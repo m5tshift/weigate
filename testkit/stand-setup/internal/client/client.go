@@ -143,6 +143,10 @@ func (c *Client) do(ctx context.Context, method, path, jwt string, in, out any) 
 		if attempt >= c.MaxAttempts {
 			return fmt.Errorf("%s %s: still rate limited after %d attempts: %w", method, path, attempt, err)
 		}
+		// The wait is longer than the idle timeout of the L4 balancer in front of the
+		// gateway (60 s): the kept-alive connection is already closed on its side, and
+		// Go does not retry a POST on a reused connection, so drop it before waiting.
+		c.http.CloseIdleConnections()
 		if serr := c.Sleep(ctx, wait); serr != nil {
 			return serr
 		}
