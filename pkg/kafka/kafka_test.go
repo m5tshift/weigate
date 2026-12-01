@@ -198,3 +198,41 @@ func TestHandleBatchStopsAtFirstError(t *testing.T) {
 		t.Fatalf("done=%d err=%v", len(done), err)
 	}
 }
+
+func TestProcessBatch(t *testing.T) {
+	cons, buf := testConsumer(t)
+	traced, err := newRecord(ctxWithSpan(t), cons.codec, "invoice.events", validEvent(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := newRecord(context.Background(), cons.codec, "invoice.events", validEvent(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	invalid := &kgo.Record{Topic: "invoice.events", Value: []byte("garbage")}
+	var got []Event
+	err = cons.processBatch(context.Background(), []*kgo.Record{traced, invalid, plain}, func(_ context.Context, evs []Event) error {
+		got = evs
+		return nil
+	})
+	// The invalid event is logged and left out; the others come in order in one call.
+	if err != nil || len(got) != 2 || !strings.Contains(buf.String(), "skipping invalid event") {
+		t.Fatalf("events %d, err %v, log %s", len(got), err, buf.String())
+	}
+	calls := 0
+	if err := cons.processBatch(context.Background(), []*kgo.Record{invalid}, func(context.Context, []Event) error {
+		calls++
+		return nil
+	}); err != nil || calls != 0 {
+		t.Fatalf("only invalid events: calls %d, err %v", calls, err)
+	}
+	boom := errors.New("boom")
+	if err := cons.processBatch(context.Background(), []*kgo.Record{plain}, func(context.Context, []Event) error {
+		return boom
+	}); !errors.Is(err, boom) {
+		t.Fatalf("got %v", err)
+	}
+	if err := cons.RunBatch(context.Background(), 0, nil); err == nil {
+		t.Fatal("batch size 0 accepted")
+	}
+}

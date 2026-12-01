@@ -99,9 +99,15 @@ type fakeProjection struct {
 	err      error
 }
 
-func (p *fakeProjection) Invoices(_ context.Context, since time.Time) ([]Invoice, error) {
+func (p *fakeProjection) Invoices(_ context.Context, since time.Time, fn func(Invoice)) error {
 	p.since = since
-	return p.invoices, p.err
+	if p.err != nil {
+		return p.err
+	}
+	for _, inv := range p.invoices {
+		fn(inv)
+	}
+	return nil
 }
 
 type memReports struct {

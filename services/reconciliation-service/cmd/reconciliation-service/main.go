@@ -136,7 +136,8 @@ func run(log *slog.Logger) error {
 		"interval", cfg.Interval.String(), "leader_lease", cfg.LeaderLease)
 	errc := make(chan error, 3)
 	go func() {
-		if err := consumer.Run(ctx, projection.Handler(invoices, projection.DefaultBackoff, log)); err != nil && ctx.Err() == nil {
+		err := consumer.RunBatch(ctx, projection.BatchSize, projection.Handler(invoices, projection.DefaultBackoff, log))
+		if err != nil && ctx.Err() == nil {
 			errc <- fmt.Errorf("invoice.events consumer: %w", err)
 		}
 	}()

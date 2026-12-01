@@ -16,6 +16,9 @@ import (
 // Collection of the projection.
 const Collection = "invoices"
 
+// invoiceBatch is the number of documents of one cursor batch of Invoices (about 0.5 MB).
+const invoiceBatch = 1000
+
 // Database returns the current service database; storage.Mongo implements it and may replace its client.
 type Database interface {
 	Database() *mongo.Database
@@ -70,9 +73,25 @@ type invoiceDoc struct {
 	Transfers  map[string]transferDoc `bson:"transfers"`
 }
 
-// Apply stores an Update with one idempotent upsert: the transfers are set or unset by key, the times are set,
-// sequence keeps the largest value. The events of an invoice come in order from its partition.
-func (s *Store) Apply(ctx context.Context, u Update) error {
+// Apply stores the updates with one ordered bulk write of idempotent upserts, one per update: the transfers are
+// set or unset by key, the times are set, sequence keeps the largest value. The events of an invoice come in order
+// from its partition and the write keeps their order, so applying the batch again gives the same documents.
+func (s *Store) Apply(ctx context.Context, us []Update) error {
+	if len(us) == 0 {
+		return nil
+	}
+	models := make([]mongo.WriteModel, len(us))
+	for i, u := range us {
+		models[i] = mongo.NewUpdateOneModel().SetFilter(bson.D{{Key: "_id", Value: u.InvoiceID}}).
+			SetUpdate(s.update(u)).SetUpsert(true)
+	}
+	if _, err := s.coll().BulkWrite(ctx, models, options.BulkWrite().SetOrdered(true)); err != nil {
+		return fmt.Errorf("projection: apply %d updates: %w", len(us), err)
+	}
+	return nil
+}
+
+func (s *Store) update(u Update) bson.D {
 	set := bson.D{
 		{Key: "merchantId", Value: u.MerchantID}, {Key: "address", Value: u.Address},
 		{Key: "asset", Value: assetDoc{Kind: u.Asset.Kind, Contract: u.Asset.Contract, Decimals: u.Asset.Decimals}},
@@ -96,26 +115,28 @@ func (s *Store) Apply(ctx context.Context, u Update) error {
 		}
 		update = append(update, bson.E{Key: "$unset", Value: unset})
 	}
-	if _, err := s.coll().UpdateOne(ctx, bson.D{{Key: "_id", Value: u.InvoiceID}}, update,
-		options.UpdateOne().SetUpsert(true)); err != nil {
-		return fmt.Errorf("projection: apply %s: %w", u.InvoiceID, err)
-	}
-	return nil
+	return update
 }
 
-// Invoices returns the invoices created at or after since. An invoice whose invoice.created was not read has no
-// creation time and is not returned.
-func (s *Store) Invoices(ctx context.Context, since time.Time) ([]recon.Invoice, error) {
-	cur, err := s.coll().Find(ctx, bson.D{{Key: "createdAt", Value: bson.D{{Key: "$gte", Value: since.UTC()}}}})
+// Invoices calls fn for every invoice created at or after since, reading the cursor one document at a time: the
+// projection of the lookback (tens of thousands of invoices under load) is never held in memory as a whole. An
+// invoice whose invoice.created was not read has no creation time and is not returned.
+func (s *Store) Invoices(ctx context.Context, since time.Time, fn func(recon.Invoice)) error {
+	cur, err := s.coll().Find(ctx, bson.D{{Key: "createdAt", Value: bson.D{{Key: "$gte", Value: since.UTC()}}}},
+		options.Find().SetProjection(bson.D{{Key: "merchantId", Value: 1}, {Key: "address", Value: 1},
+			{Key: "asset", Value: 1}, {Key: "createdAt", Value: 1}, {Key: "expiresAt", Value: 1},
+			{Key: "paidAt", Value: 1}, {Key: "transfers", Value: 1}}).
+			// Small batches: a server batch is up to 16 MB of BSON held while it is decoded.
+			SetBatchSize(invoiceBatch))
 	if err != nil {
-		return nil, fmt.Errorf("projection: invoices: %w", err)
+		return fmt.Errorf("projection: invoices: %w", err)
 	}
-	var docs []invoiceDoc
-	if err := cur.All(ctx, &docs); err != nil {
-		return nil, fmt.Errorf("projection: invoices: %w", err)
-	}
-	out := make([]recon.Invoice, 0, len(docs))
-	for _, d := range docs {
+	defer func() { _ = cur.Close(context.WithoutCancel(ctx)) }()
+	for cur.Next(ctx) {
+		var d invoiceDoc
+		if err := cur.Decode(&d); err != nil {
+			return fmt.Errorf("projection: invoices: %w", err)
+		}
 		inv := recon.Invoice{
 			InvoiceID: d.InvoiceID, MerchantID: d.MerchantID, Address: d.Address,
 			Asset:     recon.Asset{Kind: d.Asset.Kind, Contract: d.Asset.Contract, Decimals: d.Asset.Decimals},
@@ -124,11 +145,14 @@ func (s *Store) Invoices(ctx context.Context, since time.Time) ([]recon.Invoice,
 		for key, t := range d.Transfers {
 			amount, ok := new(big.Int).SetString(t.Amount, 10)
 			if !ok || t.BlockNumber < 0 {
-				return nil, fmt.Errorf("projection: invoice %s: invalid transfer %s", d.InvoiceID, key)
+				return fmt.Errorf("projection: invoice %s: invalid transfer %s", d.InvoiceID, key)
 			}
 			inv.Transfers = append(inv.Transfers, recon.Transfer{Key: key, BlockNumber: uint64(t.BlockNumber), Amount: amount})
 		}
-		out = append(out, inv)
+		fn(inv)
 	}
-	return out, nil
+	if err := cur.Err(); err != nil {
+		return fmt.Errorf("projection: invoices: %w", err)
+	}
+	return nil
 }
