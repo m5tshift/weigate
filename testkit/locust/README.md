@@ -18,12 +18,23 @@ export PAYER_SIM_URL=http://127.0.0.1:18080
 ```
 
 Файл ключей создаёт `stand-setup` (`testkit/stand-setup/README.md`); он лежит вне git.
-Если шлюз с самоподписанным сертификатом, задайте `REQUESTS_CA_BUNDLE=<CA шлюза>`.
+Сертификат шлюза выпущен cert-manager (`ClusterIssuer weigate-ca`) и имеет единственный SAN `weigate.home.arpa`.
+Поэтому нужны две вещи:
+
+- CA шлюза в `WEIGATE_CA_FILE` (PEM, тот же файл, что `-ca-file` у `stand-setup`). Проверка сертификата остаётся
+  включённой. `REQUESTS_CA_BUNDLE` не работает: Locust отключает чтение окружения у своей сессии (`trust_env=False`).
+- `--host https://weigate.home.arpa`, а не `https://<VIP>`: по адресу имя не совпадёт с SAN. Имя разрешается в VIP
+  записью в `/etc/hosts` рабочей машины: `<VIP> weigate.home.arpa`.
+
+```sh
+export WEIGATE_CA_FILE=<вне репозитория>/stand-ca.pem
+echo '<VIP> weigate.home.arpa' | sudo tee -a /etc/hosts
+```
 
 ## 8.1: нагрузка
 
 ```sh
-.venv/bin/locust -f testkit/locust/locustfile.py --headless --host https://<VIP> \
+.venv/bin/locust -f testkit/locust/locustfile.py --headless --host https://weigate.home.arpa \
   -u 60 -r 0.3333 -t 23m --csv <вне репозитория>/locust-8.1 Merchant   # PAYER_SIM_URL задана, port-forward запущен
 ```
 
@@ -48,7 +59,7 @@ export PAYER_SIM_URL=http://127.0.0.1:18080
 Во время 8.2а, отдельным процессом, нужен мерчант `*-extra-*` из файла ключей (`stand-setup -extra 1`):
 
 ```sh
-.venv/bin/locust -f testkit/locust/locustfile.py --headless --host https://<VIP> \
+.venv/bin/locust -f testkit/locust/locustfile.py --headless --host https://weigate.home.arpa \
   -u 1 -r 1 -t 70s Violator
 ```
 

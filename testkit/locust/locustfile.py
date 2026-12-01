@@ -4,6 +4,9 @@ API keys come from the stand-setup keys file (WEIGATE_KEYS_FILE, outside git).
 Merchant (8.1) pays every created invoice through payer-sim (PAYER_SIM_URL, required: the run does not start
 without it). payer-sim is not behind the gateway and is not reported to Locust: the calls stay out of the
 Aggregated row (NFR-01 RPS, error share). Their result is counted here and printed at the end of the run.
+The gateway CA is taken from WEIGATE_CA_FILE (PEM of ClusterIssuer weigate-ca; verification stays on): Locust sets
+trust_env=False on its HttpSession, so REQUESTS_CA_BUNDLE is ignored. --host must be https://weigate.home.arpa
+(the only SAN of the certificate), resolved to the VIP by a hosts entry.
 Contracts: contracts/openapi/merchant-service.yaml, contracts/openapi/invoice-service.yaml.
 """
 import json
@@ -95,12 +98,20 @@ def _pay_invoice(invoice_id):
         log.warning("payer-sim %s: %s", invoice_id, detail)
 
 
+def _apply_ca(client):
+    """Gateway session trusts the stand CA from WEIGATE_CA_FILE; without it the system trust store is used."""
+    ca = os.environ.get("WEIGATE_CA_FILE")
+    if ca:
+        client.verify = ca
+
+
 class _Merchant(HttpUser):
     abstract = True
     kind = "regular"
     pays = False
 
     def on_start(self):
+        _apply_ca(self.client)
         self.entry = _take(self.kind)
         self.token = None
         self.renew_at = 0.0

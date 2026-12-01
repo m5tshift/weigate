@@ -190,5 +190,22 @@ class LocustProfile(unittest.TestCase):
         self.assertEqual(int(stats["create (violator)"]["Failure Count"]), 0)
 
 
+class GatewayCA(unittest.TestCase):
+    def verify_after_apply(self, ca):
+        """In a separate process: importing locust patches ssl, which must happen before anything imports it."""
+        env = {k: v for k, v in os.environ.items() if k != "WEIGATE_CA_FILE"}
+        if ca:
+            env["WEIGATE_CA_FILE"] = ca
+        code = ("import locust, locustfile; from types import SimpleNamespace as N; c = N(verify=True); "
+                "locustfile._apply_ca(c); print(repr(c.verify))")
+        p = subprocess.run([sys.executable, "-c", code], cwd=HERE, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.strip()
+
+    def test_verify_from_env(self):
+        self.assertEqual(self.verify_after_apply(None), "True")
+        self.assertEqual(self.verify_after_apply("/path/stand-ca.pem"), "'/path/stand-ca.pem'")
+
+
 if __name__ == "__main__":
     unittest.main()
