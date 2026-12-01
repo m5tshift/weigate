@@ -6,6 +6,7 @@ package recon
 
 import (
 	"math/big"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -87,8 +88,10 @@ type Account struct {
 	InvoiceIDs []string
 	// TrackUntil is the latest end of the tracking window of the invoices of the address.
 	TrackUntil time.Time
-	// Accounted are the accounted transfers by key; Invoices* cover those in blocks up to the checked block.
-	Accounted     map[string]Transfer
+	// Accounted are the keys of the accounted transfers, each once; Invoices* cover those in blocks up to the
+	// checked block. A slice, not a map: a run holds an account per address of the lookback (tens of thousands), and
+	// an address has one or two transfers.
+	Accounted     []string
 	InvoicesTotal *big.Int
 	InvoicesCount int
 }
@@ -99,32 +102,54 @@ func AccountKey(address string, a Asset) string { return address + ":" + a.Key()
 // Accounts groups the invoices by address and asset. A transfer counts only when its block is at most block: the
 // balance is read at that block. A transfer accounted in several invoices of the address counts once.
 func Accounts(invoices []Invoice, block uint64, window time.Duration) []*Account {
-	byKey := map[string]*Account{}
+	s := NewAccountSet(block, window)
 	for _, inv := range invoices {
-		k := AccountKey(inv.Address, inv.Asset)
-		a := byKey[k]
-		if a == nil {
-			a = &Account{Address: inv.Address, Asset: inv.Asset, MerchantID: inv.MerchantID,
-				Accounted: map[string]Transfer{}, InvoicesTotal: new(big.Int)}
-			byKey[k] = a
+		s.Add(inv)
+	}
+	return s.List()
+}
+
+// AccountSet builds the accounts of Accounts from invoices added one at a time, so a run keeps only the accounts
+// and not every invoice of the lookback.
+type AccountSet struct {
+	block  uint64
+	window time.Duration
+	byKey  map[string]*Account
+}
+
+// NewAccountSet returns an empty set for the balances at block.
+func NewAccountSet(block uint64, window time.Duration) *AccountSet {
+	return &AccountSet{block: block, window: window, byKey: map[string]*Account{}}
+}
+
+// Add adds an invoice to the account of its address and asset.
+func (s *AccountSet) Add(inv Invoice) {
+	k := AccountKey(inv.Address, inv.Asset)
+	a := s.byKey[k]
+	if a == nil {
+		a = &Account{Address: inv.Address, Asset: inv.Asset, MerchantID: inv.MerchantID, InvoicesTotal: new(big.Int)}
+		s.byKey[k] = a
+	}
+	a.InvoiceIDs = append(a.InvoiceIDs, inv.InvoiceID)
+	if t := inv.TrackUntil(s.window); t.After(a.TrackUntil) {
+		a.TrackUntil = t
+	}
+	for _, t := range inv.Transfers {
+		if slices.Contains(a.Accounted, t.Key) {
+			continue
 		}
-		a.InvoiceIDs = append(a.InvoiceIDs, inv.InvoiceID)
-		if t := inv.TrackUntil(window); t.After(a.TrackUntil) {
-			a.TrackUntil = t
-		}
-		for _, t := range inv.Transfers {
-			if _, dup := a.Accounted[t.Key]; dup {
-				continue
-			}
-			a.Accounted[t.Key] = t
-			if t.BlockNumber <= block {
-				a.InvoicesTotal.Add(a.InvoicesTotal, t.Amount)
-				a.InvoicesCount++
-			}
+		a.Accounted = append(a.Accounted, t.Key)
+		if t.BlockNumber <= s.block {
+			a.InvoicesTotal.Add(a.InvoicesTotal, t.Amount)
+			a.InvoicesCount++
 		}
 	}
-	out := make([]*Account, 0, len(byKey))
-	for _, a := range byKey {
+}
+
+// List returns the accounts ordered by address and asset, with the invoice IDs of each sorted.
+func (s *AccountSet) List() []*Account {
+	out := make([]*Account, 0, len(s.byKey))
+	for _, a := range s.byKey {
 		sort.Strings(a.InvoiceIDs)
 		out = append(out, a)
 	}

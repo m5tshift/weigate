@@ -371,10 +371,13 @@ func TestReconciliation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer consumer.Close()
-	go func() { _ = consumer.Run(ctx, projection.Handler(invoices, projection.DefaultBackoff, nil)) }()
+	go func() {
+		_ = consumer.RunBatch(ctx, projection.BatchSize, projection.Handler(invoices, projection.DefaultBackoff, nil))
+	}()
 	// The events share one partition, so the invoice of D is projected last.
 	eventually(t, "projection of the invoices", func() bool {
-		got, err := invoices.Invoices(ctx, now.Add(-7*24*time.Hour))
+		var got []recon.Invoice
+		err := invoices.Invoices(ctx, now.Add(-7*24*time.Hour), func(inv recon.Invoice) { got = append(got, inv) })
 		if err != nil || len(got) != 4 {
 			return false
 		}
@@ -489,4 +492,70 @@ func TestReconciliation(t *testing.T) {
 	if after, _ := reports.Latest(ctx); after.RunID != before.RunID {
 		t.Errorf("a postponed run stored report %s", after.RunID)
 	}
+}
+
+// TestProjectionBulkApply writes the events of many invoices through the batch handler, as one poll of
+// invoice.events: every invoice gets its transfers, a reverted transfer is removed (the order of the batch is kept),
+// and the same batch applied again gives the same documents (redelivery after a failed commit).
+func TestProjectionBulkApply(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), waitFor)
+	defer cancel()
+	pw := t.TempDir() + "/password"
+	if err := os.WriteFile(pw, []byte("pw"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mongo, err := storage.OpenMongo(ctx, storage.MongoConfig{URI: mongoURI, Username: "app", PasswordFile: storage.SecretFile(pw),
+		Database: "projection-bulk", AuthSource: "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = mongo.Close(context.Background()) }()
+	store := projection.New(mongo, 192*time.Hour)
+	h := projection.Handler(store, projection.DefaultBackoff, nil)
+
+	merchant, now := uuid.NewString(), time.Now().UTC().Truncate(time.Millisecond)
+	const n = 300
+	var evs []kafka.Event
+	want := map[string]int{}
+	for i := range n {
+		id, addr := uuid.NewString(), newAddress(t)
+		t1 := invoicetest.Transfer{BlockNumber: uint64(100 + i), BlockHash: "0x" + strings.Repeat("a", 64), //nolint:gosec // i < n.
+			TxHash: fmt.Sprintf("0x%064x", i), Amount: "1000"}
+		t2 := t1
+		t2.TxHash = fmt.Sprintf("0x%064x", n+i)
+		evs = append(evs, invoicetest.Created(id, merchant, addr, "2000", now, now.Add(15*time.Minute)),
+			invoicetest.Paid(id, merchant, addr, "2000", 4, now, t1, t2))
+		want[id] = 2
+		if i%3 == 0 {
+			evs = append(evs, invoicetest.Reverted(id, merchant, addr, "2000", 5, now, t2))
+			want[id] = 1
+		}
+	}
+	check := func() {
+		t.Helper()
+		got := map[string]int{}
+		if err := store.Invoices(ctx, now.Add(-time.Minute), func(inv recon.Invoice) {
+			if inv.MerchantID == merchant {
+				got[inv.InvoiceID] = len(inv.Transfers)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != n {
+			t.Fatalf("%d invoices projected, want %d", len(got), n)
+		}
+		for id, w := range want {
+			if got[id] != w {
+				t.Fatalf("invoice %s: %d transfers, want %d", id, got[id], w)
+			}
+		}
+	}
+	if err := h(ctx, evs); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if err := h(ctx, evs); err != nil {
+		t.Fatal(err)
+	}
+	check()
 }

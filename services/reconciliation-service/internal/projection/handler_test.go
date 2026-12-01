@@ -86,34 +86,51 @@ func TestDecode(t *testing.T) {
 }
 
 type flakyWriter struct {
-	mu    sync.Mutex
-	fails int
-	got   []Update
+	mu      sync.Mutex
+	fails   int
+	batches [][]Update
 }
 
-func (w *flakyWriter) Apply(_ context.Context, u Update) error {
+func (w *flakyWriter) Apply(_ context.Context, us []Update) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.fails > 0 {
 		w.fails--
 		return errors.New("mongo down")
 	}
-	w.got = append(w.got, u)
+	w.batches = append(w.batches, us)
 	return nil
 }
 
-func TestHandlerRetriesWrites(t *testing.T) {
+// A poll is written in one call, in the order of its events, without the events the projection does not read; a
+// failed write is retried whole.
+func TestHandlerWritesBatchAndRetries(t *testing.T) {
 	w := &flakyWriter{fails: 2}
 	h := Handler(w, Backoff{Min: time.Millisecond, Max: 2 * time.Millisecond}, nil)
-	if err := h(context.Background(), invoicetest.Paid(invoiceID, merchantID, address, "1000", 4, created, tr)); err != nil {
+	expires := created.Add(time.Hour)
+	evs := []kafka.Event{
+		invoicetest.Created(invoiceID, merchantID, address, "1000", created, expires),
+		invoicetest.Detected(invoiceID, merchantID, address, "1000", 2, created),
+		invoicetest.Paid(invoiceID, merchantID, address, "1000", 4, created, tr),
+		invoicetest.Reverted(invoiceID, merchantID, address, "1000", 5, created, tr),
+	}
+	if err := h(context.Background(), evs); err != nil {
 		t.Fatal(err)
 	}
-	if len(w.got) != 1 || w.fails != 0 {
-		t.Fatalf("writes %d, fails left %d", len(w.got), w.fails)
+	if len(w.batches) != 1 || w.fails != 0 {
+		t.Fatalf("writes %d, fails left %d", len(w.batches), w.fails)
 	}
-	// Ignored events do not write.
-	if err := h(context.Background(), invoicetest.Detected(invoiceID, merchantID, address, "1000", 2, created)); err != nil || len(w.got) != 1 {
-		t.Fatalf("detected: %v, writes %d", err, len(w.got))
+	if b := w.batches[0]; len(b) != 3 || b[0].CreatedAt == nil || len(b[1].Add) != 1 || len(b[2].Remove) != 1 {
+		t.Fatalf("batch %+v", b)
+	}
+	// A poll without events the projection reads does not write.
+	if err := h(context.Background(), evs[1:2]); err != nil || len(w.batches) != 1 {
+		t.Fatalf("detected: %v, writes %d", err, len(w.batches))
+	}
+	bad := invoicetest.Paid(invoiceID, merchantID, address, "1000", 4, created, tr)
+	bad.Data = []byte(`{`)
+	if err := h(context.Background(), []kafka.Event{evs[0], bad}); err == nil || len(w.batches) != 1 {
+		t.Fatalf("invalid event: %v, writes %d", err, len(w.batches))
 	}
 }
 
@@ -122,7 +139,8 @@ func TestHandlerStopsOnCancel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	h := Handler(w, Backoff{Min: time.Millisecond, Max: 5 * time.Millisecond}, nil)
-	if err := h(ctx, invoicetest.Paid(invoiceID, merchantID, address, "1000", 4, created, tr)); !errors.Is(err, context.DeadlineExceeded) {
+	paid := invoicetest.Paid(invoiceID, merchantID, address, "1000", 4, created, tr)
+	if err := h(ctx, []kafka.Event{paid}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v", err)
 	}
 }

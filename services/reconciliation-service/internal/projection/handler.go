@@ -44,7 +44,8 @@ type Update struct {
 
 // Writer is the part of Store the handler needs.
 type Writer interface {
-	Apply(ctx context.Context, u Update) error
+	// Apply stores the updates in their order in one round trip.
+	Apply(ctx context.Context, us []Update) error
 }
 
 // Backoff bounds the pause between retries of a failed write; it doubles up to Max.
@@ -122,29 +123,42 @@ func Decode(ev kafka.Event) (Update, bool, error) {
 	return u, true, nil
 }
 
-// Handler is the kafka.Handler of invoice.events. The transfers are accounted by invoice.paid, .underpaid,
-// .late_paid and .late_transfer and removed by invoice.reverted; every write is idempotent, so a repeated event changes
-// nothing. A failed write is retried with backoff, so the partition waits and no event is lost.
-func Handler(w Writer, b Backoff, log *slog.Logger) kafka.Handler {
+// BatchSize is the most events of invoice.events written to MongoDB in one bulk write.
+const BatchSize = 500
+
+// Handler is the kafka.BatchHandler of invoice.events: the updates of a poll go to MongoDB in one bulk write, so the
+// projection keeps up with the topic (one round trip per event fell behind under the 8.1 load). The transfers are
+// accounted by invoice.paid, .underpaid, .late_paid and .late_transfer and removed by invoice.reverted; every write is
+// idempotent and the batch keeps the order of the events, so a repeated batch changes nothing. A failed write is
+// retried with backoff, so the partitions wait and no event is lost.
+func Handler(w Writer, b Backoff, log *slog.Logger) kafka.BatchHandler {
 	if b.Min <= 0 || b.Max < b.Min {
 		b = DefaultBackoff
 	}
 	if log == nil {
 		log = slog.Default()
 	}
-	return func(ctx context.Context, ev kafka.Event) error {
-		u, ok, err := Decode(ev)
-		if err != nil || !ok {
-			return err
+	return func(ctx context.Context, evs []kafka.Event) error {
+		var us []Update
+		for _, ev := range evs {
+			u, ok, err := Decode(ev)
+			if err != nil {
+				return err
+			}
+			if ok {
+				us = append(us, u)
+			}
+		}
+		if len(us) == 0 {
+			return nil
 		}
 		wait := b.Min
 		for {
-			err := w.Apply(ctx, u)
+			err := w.Apply(ctx, us)
 			if err == nil {
 				return nil
 			}
-			log.WarnContext(ctx, "invoice not stored, retrying", "event_type", ev.Type, "event_id", ev.ID,
-				"error", err, "retry_in", wait.String())
+			log.WarnContext(ctx, "invoices not stored, retrying", "events", len(us), "error", err, "retry_in", wait.String())
 			t := time.NewTimer(wait)
 			select {
 			case <-ctx.Done():

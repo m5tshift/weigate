@@ -70,8 +70,8 @@ type Ledger interface {
 
 // Projection is the projection of invoice.events.
 type Projection interface {
-	// Invoices returns the invoices created at or after since.
-	Invoices(ctx context.Context, since time.Time) ([]Invoice, error)
+	// Invoices calls fn for every invoice created at or after since, one at a time.
+	Invoices(ctx context.Context, since time.Time, fn func(Invoice)) error
 }
 
 // Row is a line of a report: a discrepancy or an address with transfers after its tracking window.
@@ -363,11 +363,13 @@ func (r *Reconciler) run(ctx context.Context, started time.Time) (*Report, error
 		return nil, err
 	}
 
-	invoices, err := r.cfg.Projection.Invoices(ctx, blockTime.Add(-r.cfg.Lookback))
-	if err != nil {
+	// The invoices are grouped as they are read: the projection of the lookback does not fit in the memory limit
+	// of the service when it is materialised (74 615 invoices after the 8.1 trial).
+	set := NewAccountSet(block, r.cfg.TrackingWindow)
+	if err := r.cfg.Projection.Invoices(ctx, blockTime.Add(-r.cfg.Lookback), set.Add); err != nil {
 		return nil, err
 	}
-	accounts := Accounts(invoices, block, r.cfg.TrackingWindow)
+	accounts := set.List()
 	balances, err := r.balances(ctx, block, accounts)
 	if err != nil {
 		return nil, err

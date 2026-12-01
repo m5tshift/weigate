@@ -240,3 +240,66 @@ func TestTraceContextThroughBroker(t *testing.T) {
 		t.Fatalf("span chain broken: publish child of root=%v, process child of remote=%v", publish, process)
 	}
 }
+
+// RunBatch commits a poll only after its handler returned nil: a failed batch is delivered again whole, a handled
+// one is not.
+func TestRunBatchRedeliversFailedBatch(t *testing.T) {
+	topic, group := "batch.events", "batch-group"
+	createTopic(t, topic)
+	p := newProducer(t)
+	const n = 5
+	for range n {
+		if err := p.Publish(context.Background(), topic, validEvent(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// run returns the result of RunBatch after the member left the group, so the next one gets the partition.
+	run := func(ctx context.Context, h BatchHandler) <-chan error {
+		c := newConsumer(t, group, topic)
+		res, out := make(chan error, 1), make(chan error, 1)
+		go func() { res <- c.RunBatch(ctx, 100, h) }()
+		go func() {
+			select {
+			case err := <-res:
+				c.Close()
+				out <- err
+			case <-time.After(2 * eventTimeout):
+			}
+		}()
+		return out
+	}
+	boom := errors.New("boom")
+	select {
+	case err := <-run(context.Background(), func(context.Context, []Event) error { return boom }):
+		if !errors.Is(err, boom) {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("first consumer did not fail")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var seen atomic.Int32
+	done := run(ctx, func(_ context.Context, evs []Event) error {
+		if seen.Add(int32(len(evs))) >= n { //nolint:gosec // a poll holds at most 100 records.
+			cancel()
+		}
+		return nil
+	})
+	select {
+	case err := <-done:
+		if err != nil || seen.Load() != n {
+			t.Fatalf("redelivered %d of %d, err %v", seen.Load(), n, err)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatalf("redelivered %d of %d", seen.Load(), n)
+	}
+
+	ctx3, cancel3 := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel3()
+	var extra atomic.Int32
+	if err := <-run(ctx3, func(_ context.Context, evs []Event) error { extra.Add(int32(len(evs))); return nil }); err != nil || extra.Load() != 0 { //nolint:gosec // see above.
+		t.Fatalf("committed batch redelivered: n=%d err=%v", extra.Load(), err)
+	}
+}
