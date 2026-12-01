@@ -85,10 +85,36 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"invoiceId": invoice_id, "status": "NEW"})
 
 
+class PayerStub(ThreadingHTTPServer):
+    """POST /payments of payer-sim: remembers the invoice ids."""
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), PayerHandler)
+        self.paid = []
+        self.status = 200
+
+
+class PayerHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.paid.append(body["invoiceId"])
+        data = b"{}"
+        self.send_response(self.server.status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
 class LocustProfile(unittest.TestCase):
     def setUp(self):
         self.stub = Stub()
         threading.Thread(target=self.stub.serve_forever, daemon=True).start()
+        self.payer = PayerStub()
+        threading.Thread(target=self.payer.serve_forever, daemon=True).start()
+        self.payer_url = f"http://127.0.0.1:{self.payer.server_port}"
         self.tmp = tempfile.TemporaryDirectory()
         keys = [{"name": f"m-{i:02d}", "merchantId": str(uuid.uuid4()), "apiKey": f"key-{i}"} for i in range(4)]
         keys.append({"name": "m-extra-00", "merchantId": str(uuid.uuid4()), "apiKey": "key-extra"})
@@ -99,15 +125,26 @@ class LocustProfile(unittest.TestCase):
     def tearDown(self):
         self.stub.shutdown()
         self.stub.server_close()
+        self.payer.shutdown()
+        self.payer.server_close()
         self.tmp.cleanup()
 
-    def run_locust(self, users, seconds, cls):
+    def run_locust(self, users, seconds, cls, payer_url="default", check=True):
         prefix = os.path.join(self.tmp.name, cls)
         host = f"http://127.0.0.1:{self.stub.server_port}"
+        env = {**os.environ, "WEIGATE_KEYS_FILE": self.keys}
+        env.pop("PAYER_SIM_URL", None)
+        if payer_url == "default":
+            payer_url = self.payer_url
+        if payer_url:
+            env["PAYER_SIM_URL"] = payer_url
         p = subprocess.run(
             [sys.executable, "-m", "locust", "-f", os.path.join(HERE, "locustfile.py"), "--headless",
              "-u", str(users), "-r", str(users), "-t", f"{seconds}s", "--host", host, "--csv", prefix, cls],
-            env={**os.environ, "WEIGATE_KEYS_FILE": self.keys}, capture_output=True, text=True, timeout=60)
+            env=env, capture_output=True, text=True, timeout=60)
+        self.proc = p
+        if not check:
+            return None
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         with open(prefix + "_stats.csv", encoding="utf-8") as f:
             return {r["Name"]: r for r in csv.DictReader(f)}
@@ -124,8 +161,31 @@ class LocustProfile(unittest.TestCase):
         self.assertEqual(self.stub.calls["429"], 0)
         self.assertEqual(self.stub.errors, [])
 
+    def test_every_created_invoice_is_paid_outside_locust_stats(self):
+        stats = self.run_locust(4, 8, "Merchant")
+        creates = int(stats["create"]["Request Count"])
+        self.assertEqual(sorted(self.payer.paid), sorted(self.stub.invoices))
+        self.assertEqual(len(self.payer.paid), creates)
+        # payer-sim is not a gateway request: not a row and not in Aggregated (NFR-01 RPS)
+        self.assertEqual(set(stats), {"token", "create", "status", "Aggregated"})
+        total = sum(int(stats[n]["Request Count"]) for n in ("token", "create", "status"))
+        self.assertEqual(int(stats["Aggregated"]["Request Count"]), total)
+
+    def test_payer_sim_failure_fails_the_run(self):
+        self.payer.status = 502
+        self.run_locust(2, 4, "Merchant", check=False)
+        self.assertEqual(self.proc.returncode, 1, self.proc.stdout + self.proc.stderr)
+        self.assertIn("failed", self.proc.stdout + self.proc.stderr)
+
+    def test_merchant_does_not_start_without_payer_sim_url(self):
+        self.run_locust(2, 4, "Merchant", payer_url=None, check=False)
+        self.assertNotEqual(self.proc.returncode, 0)
+        self.assertIn("PAYER_SIM_URL", self.proc.stdout + self.proc.stderr)
+        self.assertEqual(self.stub.calls["create"], 0)
+
     def test_violator_gets_429_with_retry_after(self):
-        stats = self.run_locust(1, 5, "Violator")
+        stats = self.run_locust(1, 5, "Violator", payer_url=None)  # needs no PAYER_SIM_URL and does not pay
+        self.assertEqual(self.payer.paid, [])
         self.assertGreater(self.stub.calls["429"], 0)
         self.assertEqual(int(stats["create (violator)"]["Failure Count"]), 0)
 

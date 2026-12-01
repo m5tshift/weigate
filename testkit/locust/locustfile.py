@@ -1,15 +1,22 @@
 """Load profile for SRS 8.1 and 8.3: merchants of the stand through the VIP.
 
 API keys come from the stand-setup keys file (WEIGATE_KEYS_FILE, outside git).
+Merchant (8.1) pays every created invoice through payer-sim (PAYER_SIM_URL, required: the run does not start
+without it). payer-sim is not behind the gateway and is not reported to Locust: the calls stay out of the
+Aggregated row (NFR-01 RPS, error share). Their result is counted here and printed at the end of the run.
 Contracts: contracts/openapi/merchant-service.yaml, contracts/openapi/invoice-service.yaml.
 """
 import json
+import logging
 import os
 import random
+import sys
 import time
 import uuid
 
-from locust import HttpUser, constant_throughput, task
+import requests
+from gevent.pool import Group
+from locust import HttpUser, constant_throughput, events, task
 
 # SRS 8.1: per merchant ~0.75 invoices/s and ~3 status requests/s: one request in five creates an invoice.
 CREATE_PER_S = 0.75
@@ -23,7 +30,13 @@ TOKEN_RENEW_S = 13 * 60
 TOKEN_JITTER_S = 60
 KNOWN_INVOICES = 50
 
+log = logging.getLogger("weigate.payer")
+PAYER_TIMEOUT_S = 30
+
 _keys = None
+_pending = Group()   # background payer-sim calls, awaited at the end of the run
+_payer = None   # requests.Session to payer-sim, created on the first payment
+_pay = {"ok": 0, "failed": 0}
 _taken = {"regular": 0, "extra": 0}
 
 
@@ -44,9 +57,48 @@ def _take(kind):
     return entries[i]
 
 
+@events.init.add_listener
+def _require_payer_sim(environment, **_):
+    if any(issubclass(c, Merchant) for c in environment.user_classes) and not os.environ.get("PAYER_SIM_URL"):
+        log.error("PAYER_SIM_URL is not set: 8.1 needs payments (kubectl -n apps port-forward svc/payer-sim "
+                  "18080:8080, PAYER_SIM_URL=http://127.0.0.1:18080)")
+        sys.exit(1)
+
+
+@events.quitting.add_listener
+def _report_payments(environment, **_):
+    _pending.join(timeout=PAYER_TIMEOUT_S)
+    if _pay["ok"] or _pay["failed"]:
+        log.info("payer-sim: %d payments requested, %d failed", _pay["ok"], _pay["failed"])
+    if _pay["failed"]:
+        environment.process_exit_code = 1
+
+
+def _pay_invoice(invoice_id):
+    """POST /payments to payer-sim; payer-sim decides pay/underpay/skip by its own shares."""
+    global _payer
+    if _payer is None:
+        _payer = requests.Session()
+        _payer.mount("http://", requests.adapters.HTTPAdapter(pool_maxsize=200))
+        _payer.mount("https://", requests.adapters.HTTPAdapter(pool_maxsize=200))
+    try:
+        r = _payer.post(os.environ["PAYER_SIM_URL"].rstrip("/") + "/payments", json={"invoiceId": invoice_id},
+                        timeout=PAYER_TIMEOUT_S)
+        ok = r.status_code == 200
+        detail = r.status_code
+    except requests.RequestException as e:
+        ok, detail = False, type(e).__name__
+    if ok:
+        _pay["ok"] += 1
+    else:
+        _pay["failed"] += 1
+        log.warning("payer-sim %s: %s", invoice_id, detail)
+
+
 class _Merchant(HttpUser):
     abstract = True
     kind = "regular"
+    pays = False
 
     def on_start(self):
         self.entry = _take(self.kind)
@@ -78,8 +130,12 @@ class _Merchant(HttpUser):
         headers = {**self._auth(), "Idempotency-Key": str(uuid.uuid4())}
         with self.client.post("/api/v1/invoices", json=body, headers=headers, name=name, catch_response=True) as r:
             if r.status_code == 201:
-                self.invoices.append(r.json()["invoiceId"])
+                invoice_id = r.json()["invoiceId"]
+                self.invoices.append(invoice_id)
                 del self.invoices[:-KNOWN_INVOICES]
+                if self.pays:
+                    # in the background: the call must not slow down the merchant's request cycle
+                    _pending.spawn(_pay_invoice, invoice_id)
             elif ok_429 and r.status_code == 429:
                 if r.headers.get("Retry-After"):
                     r.success()
@@ -98,6 +154,7 @@ class _Merchant(HttpUser):
 
 class Merchant(_Merchant):
     """SRS 8.1 merchant: a cycle of five requests, one invoice and four status polls."""
+    pays = True
     wait_time = constant_throughput(CREATE_PER_S + POLL_PER_S)
 
     @task
@@ -110,7 +167,8 @@ class Merchant(_Merchant):
 
 
 class Violator(_Merchant):
-    """SRS 8.3 extra merchant: 3 invoices/s for one minute, 429 with Retry-After is the expected answer."""
+    """SRS 8.3 extra merchant: 3 invoices/s for one minute, 429 with Retry-After is the expected answer.
+    Does not pay: 8.3 checks the limit, and its invoices would skew the 80/10/10 shares of 8.1."""
     kind = "extra"
     wait_time = constant_throughput(VIOLATOR_CREATE_PER_S)
 
