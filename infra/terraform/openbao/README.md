@@ -45,4 +45,26 @@ Discovery URL проверяется при записи конфигураци�
 `token.actions.githubusercontent.com:443`. Проверка после apply: `bao read auth/github-actions/role/weigate-gitops`,
 `bao policy read ci-gitops`, `bao policy read eso-read`.
 
+## Синхронизация state со стендом
+
+Перед любыми изменениями слоя проверьте, что локальный `terraform.tfstate` совпадает со стендом:
+
+1. Пробросьте OpenBao (`kubectl -n secrets port-forward svc/openbao 8200:8200`) и задайте `VAULT_TOKEN` в окружении.
+2. Выполните `terraform plan` без `-target`. В плане не должно быть создания (`+`) уже существующих секретов
+   (`vault_kv_secret_v2.*`, `kubernetes_secret_v1.vault_admin[*]`) и неожиданного изменения их значений.
+
+> **Предупреждение:** не запускайте `terraform apply` без `-target`, пока `terraform plan` показывает создание
+> существующих секретов — иначе Terraform сгенерирует новые пароли и перезапишет действующие значения в OpenBao,
+> из-за чего хранилища и сервисы потеряют доступ.
+
+Если секреты уже есть на стенде, но отсутствуют в state, синхронизируйте state без смены значений:
+
+1. Сделайте резервную копию `terraform.tfstate` вне репозитория.
+2. Импортируйте существующие `kubernetes_secret_v1.vault_admin["<кластер>"]` (`data/<кластер>-vault-admin`) и
+   `vault_kv_secret_v2.<ресурс>[0]` (`secret/data/<путь>`).
+3. Зафиксируйте в state локальные ресурсы `random_password.*`, `random_id.*` и `time_sleep.cnpg_roles` через
+   `terraform apply -target=...` (у импортированных секретов задан `ignore_changes`, поэтому значения на стенде
+   не меняются).
+4. Убедитесь, что повторный `terraform plan` без `-target` не предлагает создавать или изменять существующие секреты.
+
 Проверка слоя в CI: `make tf-validate` (`terraform test` с `mock_provider`).
