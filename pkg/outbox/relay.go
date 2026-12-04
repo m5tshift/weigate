@@ -22,6 +22,14 @@ type Publisher interface {
 	Publish(ctx context.Context, topic string, ev kafka.Event) error
 }
 
+// BatchPublisher is optionally implemented by a Publisher (such as *kafka.Producer) to publish a
+// batch of events in a single broker round trip. The returned slice has the same length as msgs;
+// a nil entry means that event was acknowledged by the brokers.
+type BatchPublisher interface {
+	Publisher
+	PublishBatch(ctx context.Context, msgs []kafka.Message) []error
+}
+
 // Config configures a Relay. Zero values take the defaults.
 type Config struct {
 	Pool      *pgxpool.Pool
@@ -116,11 +124,38 @@ func newRelay(cfg Config, st store) (*Relay, error) {
 }
 
 // Flush publishes one batch and returns the number of events published. It returns 0 without error when
-// another replica holds the relay lock or the outbox is empty. After a failure the events published
-// before it stay published and the failed one is retried on the next call.
+// another replica holds the relay lock or the outbox is empty. When Publisher implements BatchPublisher,
+// the batch is sent in one round trip and only acknowledged rows are marked published; otherwise rows
+// are published sequentially and the cycle stops at the first error.
 func (r *Relay) Flush(ctx context.Context) (int, error) {
 	n := 0
 	_, err := r.store.withBatch(ctx, r.cfg.BatchSize, func(rows []row) ([]int64, error) {
+		if bp, ok := r.cfg.Publisher.(BatchPublisher); ok {
+			msgs := make([]kafka.Message, len(rows))
+			for i, rw := range rows {
+				msgs[i] = kafka.Message{Ctx: rw.traceContext(ctx), Topic: rw.topic, Event: rw.event}
+			}
+			errs := bp.PublishBatch(ctx, msgs)
+			if len(errs) != len(rows) {
+				r.failures.Add(ctx, 1)
+				return nil, fmt.Errorf("outbox: batch publisher returned %d results for %d rows", len(errs), len(rows))
+			}
+			done := make([]int64, 0, len(rows))
+			var firstErr error
+			for i, rw := range rows {
+				if errs[i] != nil {
+					r.failures.Add(ctx, 1)
+					if firstErr == nil {
+						firstErr = fmt.Errorf("outbox: publish row %d (%s): %w", rw.id, rw.event.ID, errs[i])
+					}
+					continue
+				}
+				done = append(done, rw.id)
+				n++
+				r.published.Add(ctx, 1)
+			}
+			return done, firstErr
+		}
 		done := make([]int64, 0, len(rows))
 		for _, rw := range rows {
 			if err := r.cfg.Publisher.Publish(rw.traceContext(ctx), rw.topic, rw.event); err != nil {

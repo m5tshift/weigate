@@ -11,6 +11,7 @@ import (
 
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/m5tshift/weigate/pkg/kafka"
 )
@@ -47,7 +48,19 @@ func (s *fakeStore) withBatch(_ context.Context, limit int, fn func([]row) ([]in
 	}
 	done, err := fn(s.rows[:n])
 	s.published = append(s.published, done...)
-	s.rows = s.rows[len(done):]
+	if len(done) > 0 {
+		doneSet := make(map[int64]struct{}, len(done))
+		for _, id := range done {
+			doneSet[id] = struct{}{}
+		}
+		rem := make([]row, 0, len(s.rows)-len(done))
+		for _, rw := range s.rows {
+			if _, ok := doneSet[rw.id]; !ok {
+				rem = append(rem, rw)
+			}
+		}
+		s.rows = rem
+	}
 	return true, err
 }
 
@@ -262,6 +275,116 @@ func TestMetrics(t *testing.T) {
 		if got[k] != v {
 			t.Errorf("%s = %v, want %v (all: %v)", k, got[k], v, got)
 		}
+	}
+}
+
+type fakeBatchPub struct {
+	mu          sync.Mutex
+	batches     [][]string
+	traceIDs    []string
+	failIDs     map[string]error
+	wrongLen    bool
+	singleCalls int
+}
+
+func (p *fakeBatchPub) Publish(context.Context, string, kafka.Event) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.singleCalls++
+	return errors.New("unexpected single Publish call")
+}
+
+func (p *fakeBatchPub) PublishBatch(_ context.Context, msgs []kafka.Message) []error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.wrongLen {
+		return nil
+	}
+	batch := make([]string, len(msgs))
+	errs := make([]error, len(msgs))
+	for i, m := range msgs {
+		batch[i] = m.Topic + "/" + m.Event.ID
+		if m.Ctx != nil {
+			p.traceIDs = append(p.traceIDs, traceIDOf(m.Ctx))
+		}
+		if err, fail := p.failIDs[m.Event.ID]; fail {
+			errs[i] = err
+			delete(p.failIDs, m.Event.ID)
+		}
+	}
+	p.batches = append(p.batches, batch)
+	return errs
+}
+
+func traceIDOf(ctx context.Context) string {
+	return trace.SpanContextFromContext(ctx).TraceID().String()
+}
+
+func TestFlushBatchPublishesInSingleCall(t *testing.T) {
+	rws := rows(3)
+	rws[0].traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	rws[1].traceparent = "00-11111111111111111111111111111111-2222222222222222-01"
+	st := &fakeStore{rows: rws}
+	pub := &fakeBatchPub{}
+	r := newTestRelay(t, st, pub, func(c *Config) { c.BatchSize = 10 })
+
+	n, err := r.Flush(context.Background())
+	if err != nil || n != 3 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if pub.singleCalls != 0 || len(pub.batches) != 1 {
+		t.Fatalf("singleCalls=%d batches=%d, want 0 and 1", pub.singleCalls, len(pub.batches))
+	}
+	wantBatch := []string{"t/a", "t/b", "t/c"}
+	for i, w := range wantBatch {
+		if pub.batches[0][i] != w {
+			t.Fatalf("batch[%d] = %q, want %q", i, pub.batches[0][i], w)
+		}
+	}
+	if len(st.published) != 3 || st.published[0] != 1 || st.published[1] != 2 || st.published[2] != 3 {
+		t.Fatalf("published=%v", st.published)
+	}
+	if len(pub.traceIDs) != 3 || pub.traceIDs[0] != "4bf92f3577b34da6a3ce929d0e0e4736" || pub.traceIDs[1] != "11111111111111111111111111111111" {
+		t.Fatalf("traceIDs=%v", pub.traceIDs)
+	}
+}
+
+func TestFlushBatchPartialFailureMarksOnlySucceeded(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	st := &fakeStore{rows: rows(4)}
+	pub := &fakeBatchPub{failIDs: map[string]error{"b": errors.New("broker err b"), "d": errors.New("broker err d")}}
+	r := newTestRelay(t, st, pub, func(c *Config) {
+		c.BatchSize = 10
+		c.MeterProvider = sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	})
+
+	n, err := r.Flush(context.Background())
+	if err == nil || n != 2 {
+		t.Fatalf("n=%d err=%v, want n=2 err!=nil", n, err)
+	}
+	if len(st.published) != 2 || st.published[0] != 1 || st.published[1] != 3 {
+		t.Fatalf("published=%v, want [1 3]", st.published)
+	}
+	if len(st.rows) != 2 || st.rows[0].id != 2 || st.rows[1].id != 4 {
+		t.Fatalf("remaining rows=%v, want ids [2 4]", st.rows)
+	}
+
+	// Retry publishes the remaining failed rows in order.
+	n, err = r.Flush(context.Background())
+	if err != nil || n != 2 {
+		t.Fatalf("retry n=%d err=%v", n, err)
+	}
+	if len(st.rows) != 0 || len(st.published) != 4 || st.published[2] != 2 || st.published[3] != 4 {
+		t.Fatalf("after retry published=%v rows=%v", st.published, st.rows)
+	}
+}
+
+func TestFlushBatchMismatchedResultLength(t *testing.T) {
+	st := &fakeStore{rows: rows(2)}
+	pub := &fakeBatchPub{wrongLen: true}
+	r := newTestRelay(t, st, pub, func(c *Config) { c.BatchSize = 10 })
+	if n, err := r.Flush(context.Background()); err == nil || n != 0 || len(st.published) != 0 {
+		t.Fatalf("n=%d err=%v published=%v", n, err, st.published)
 	}
 }
 

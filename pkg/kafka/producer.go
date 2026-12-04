@@ -14,11 +14,24 @@ import (
 
 const tracerName = "github.com/m5tshift/weigate/pkg/kafka"
 
+type producerClient interface {
+	ProduceSync(ctx context.Context, rs ...*kgo.Record) kgo.ProduceResults
+	Close()
+}
+
 // Producer publishes events. The client is idempotent: franz-go enables idempotent writes with
 // acks=all, so a retried batch does not create duplicates in the partition (SRS 4.1.5).
 type Producer struct {
-	client *kgo.Client
+	client producerClient
 	codec  *Codec
+}
+
+// Message is one event in a batch passed to Producer.PublishBatch.
+type Message struct {
+	// Ctx carries the trace context for this event; if nil, PublishBatch uses its ctx argument.
+	Ctx   context.Context
+	Topic string
+	Event Event
 }
 
 // NewProducer connects to the brokers. opts are extra franz-go options (client id, TLS, ...).
@@ -58,26 +71,66 @@ func newRecord(ctx context.Context, codec *Codec, topic string, ev Event) (*kgo.
 // Publish validates the event and writes it to the topic, returning after the brokers acknowledged it.
 // A producer span is started, so the trace continues in consumers.
 func (p *Producer) Publish(ctx context.Context, topic string, ev Event) error {
-	ctx, span := otel.Tracer(tracerName).Start(ctx, topic+" publish",
-		trace.WithSpanKind(trace.SpanKindProducer),
-		trace.WithAttributes(
-			attribute.String("messaging.system", "kafka"),
-			attribute.String("messaging.destination.name", topic),
-			attribute.String("messaging.operation.type", "publish"),
-			attribute.String("cloudevents.type", ev.Type),
-			attribute.String("cloudevents.id", ev.ID)))
-	defer span.End()
+	return p.PublishBatch(ctx, []Message{{Ctx: ctx, Topic: topic, Event: ev}})[0]
+}
 
-	rec, err := newRecord(ctx, p.codec, topic, ev)
-	if err == nil {
-		err = p.client.ProduceSync(ctx, rec).FirstErr()
+// PublishBatch validates and writes msgs to Kafka in a single ProduceSync round trip, preserving
+// message order per partition. The returned slice has the same length as msgs; entry i is nil when
+// msgs[i] was acknowledged by the brokers and non-nil on encode or broker failure.
+func (p *Producer) PublishBatch(ctx context.Context, msgs []Message) []error {
+	if len(msgs) == 0 {
+		return nil
 	}
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, "publish failed")
-		return fmt.Errorf("kafka: publish %s to %s: %w", ev.Type, topic, err)
+	errs := make([]error, len(msgs))
+	recs := make([]*kgo.Record, 0, len(msgs))
+	idx := make([]int, 0, len(msgs))
+	spans := make([]trace.Span, len(msgs))
+	defer func() {
+		for _, sp := range spans {
+			if sp != nil {
+				sp.End()
+			}
+		}
+	}()
+
+	tracer := otel.Tracer(tracerName)
+	for i, m := range msgs {
+		mctx := m.Ctx
+		if mctx == nil {
+			mctx = ctx
+		}
+		sctx, span := tracer.Start(mctx, m.Topic+" publish",
+			trace.WithSpanKind(trace.SpanKindProducer),
+			trace.WithAttributes(
+				attribute.String("messaging.system", "kafka"),
+				attribute.String("messaging.destination.name", m.Topic),
+				attribute.String("messaging.operation.type", "publish"),
+				attribute.String("cloudevents.type", m.Event.Type),
+				attribute.String("cloudevents.id", m.Event.ID)))
+		spans[i] = span
+
+		rec, err := newRecord(sctx, p.codec, m.Topic, m.Event)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "publish failed")
+			errs[i] = fmt.Errorf("kafka: publish %s to %s: %w", m.Event.Type, m.Topic, err)
+			continue
+		}
+		recs = append(recs, rec)
+		idx = append(idx, i)
 	}
-	return nil
+	if len(recs) == 0 {
+		return errs
+	}
+	for k, res := range p.client.ProduceSync(ctx, recs...) {
+		if res.Err != nil {
+			i := idx[k]
+			spans[i].RecordError(res.Err)
+			spans[i].SetStatus(codes.Error, "publish failed")
+			errs[i] = fmt.Errorf("kafka: publish %s to %s: %w", msgs[i].Event.Type, msgs[i].Topic, res.Err)
+		}
+	}
+	return errs
 }
 
 // Close flushes buffered records and closes the client.
