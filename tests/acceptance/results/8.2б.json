@@ -1,0 +1,1 @@
+{"id": "8.2б", "status": "passed", "date": "04.12.2026", "commit": "e5c00fd", "summary": "При отказах endpoint мерчанта circuit breaker открылся в пределах порога, доставки другим мерчантам не задерживались, повторные доставки прошли по расписанию через retry-топики до DLQ и вызвали алерт WebhookDLQGrowing", "metrics": {"cb_seconds": 9.48}}
