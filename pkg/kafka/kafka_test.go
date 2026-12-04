@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -235,4 +236,224 @@ func TestProcessBatch(t *testing.T) {
 	if err := cons.RunBatch(context.Background(), 0, nil); err == nil {
 		t.Fatal("batch size 0 accepted")
 	}
+}
+
+type fakeProducerClient struct {
+	calls   int
+	records []*kgo.Record
+	failAt  map[int]error
+}
+
+func (f *fakeProducerClient) ProduceSync(_ context.Context, rs ...*kgo.Record) kgo.ProduceResults {
+	f.calls++
+	f.records = append(f.records, rs...)
+	out := make(kgo.ProduceResults, len(rs))
+	for i, r := range rs {
+		out[i] = kgo.ProduceResult{Record: r, Err: f.failAt[i]}
+	}
+	return out
+}
+
+func (f *fakeProducerClient) Close() {}
+
+func TestProducerPublishBatch(t *testing.T) {
+	c := newTestCodec(t)
+	fc := &fakeProducerClient{failAt: map[int]error{1: errors.New("broker timeout")}}
+	p := &Producer{client: fc, codec: c}
+
+	if errs := p.PublishBatch(context.Background(), nil); errs != nil || fc.calls != 0 {
+		t.Fatalf("empty batch: errs=%v calls=%d", errs, fc.calls)
+	}
+
+	ev1, ev2, ev3 := validEvent(t), validEvent(t), validEvent(t)
+	bad := validEvent(t)
+	bad.DataSchema = "unknown"
+
+	errs := p.PublishBatch(context.Background(), []Message{
+		{Ctx: ctxWithSpan(t), Topic: "invoice.events", Event: ev1},
+		{Topic: "invoice.events", Event: bad},
+		{Topic: "invoice.events", Event: ev2},
+		{Topic: "invoice.events", Event: ev3},
+	})
+	if fc.calls != 1 {
+		t.Fatalf("ProduceSync calls = %d, want 1", fc.calls)
+	}
+	if len(fc.records) != 3 {
+		t.Fatalf("sent records = %d, want 3", len(fc.records))
+	}
+	if len(errs) != 4 {
+		t.Fatalf("errs len = %d, want 4", len(errs))
+	}
+	if errs[0] != nil {
+		t.Fatalf("errs[0] = %v, want nil", errs[0])
+	}
+	if !errors.Is(errs[1], ErrInvalidEvent) {
+		t.Fatalf("errs[1] = %v, want ErrInvalidEvent", errs[1])
+	}
+	// fc.failAt[1] corresponds to the 2nd valid record (msgs[2] = ev2).
+	if errs[2] == nil || !strings.Contains(errs[2].Error(), "broker timeout") {
+		t.Fatalf("errs[2] = %v, want broker timeout", errs[2])
+	}
+	if errs[3] != nil {
+		t.Fatalf("errs[3] = %v, want nil", errs[3])
+	}
+	if headerValue(fc.records[0], "traceparent") != "00-"+testTraceID+"-"+testSpanID+"-01" {
+		t.Fatalf("traceparent not propagated on batch record 0: %q", headerValue(fc.records[0], "traceparent"))
+	}
+}
+
+type fakeConsumerClient struct {
+	mu             sync.Mutex
+	fetches        []kgo.Fetches
+	idx            int
+	committed      []*kgo.Record
+	commitCalls    int
+	commitErr      error
+	allowCalls     int
+	closeAllowCall int
+}
+
+func (f *fakeConsumerClient) nextFetch() kgo.Fetches {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.idx >= len(f.fetches) {
+		return kgo.Fetches{{Topics: []kgo.FetchTopic{{Topic: "t", Partitions: []kgo.FetchPartition{{Err: kgo.ErrClientClosed}}}}}}
+	}
+	res := f.fetches[f.idx]
+	f.idx++
+	return res
+}
+
+func (f *fakeConsumerClient) PollFetches(context.Context) kgo.Fetches      { return f.nextFetch() }
+func (f *fakeConsumerClient) PollRecords(context.Context, int) kgo.Fetches { return f.nextFetch() }
+func (f *fakeConsumerClient) AllowRebalance()                              { f.mu.Lock(); f.allowCalls++; f.mu.Unlock() }
+func (f *fakeConsumerClient) CloseAllowingRebalance()                      { f.mu.Lock(); f.closeAllowCall++; f.mu.Unlock() }
+func (f *fakeConsumerClient) CommitRecords(_ context.Context, rs ...*kgo.Record) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commitCalls++
+	f.committed = append(f.committed, rs...)
+	return f.commitErr
+}
+
+func newFencedTestConsumer(t *testing.T, fc *fakeConsumerClient) (*Consumer, *bytes.Buffer) {
+	t.Helper()
+	var buf bytes.Buffer
+	return &Consumer{
+		client:         fc,
+		codec:          newTestCodec(t),
+		log:            slog.New(slog.NewTextHandler(&buf, nil)),
+		trackOwnership: true,
+		owned:          make(map[topicPartition]uint64),
+	}, &buf
+}
+
+func TestConsumerAllowsRebalanceAndFencesRevokedPartitions(t *testing.T) {
+	c := newTestCodec(t)
+	mk := func(part int32, offset int64) *kgo.Record {
+		rec, err := newRecord(context.Background(), c, "t", validEvent(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.Partition, rec.Offset = part, offset
+		return rec
+	}
+
+	// Case 1: Partition 0 stays owned, partition 1 is revoked mid-batch, partition 2 is revoked and reassigned.
+	// Only partition 0's record must be committed; AllowRebalance must be called on every poll.
+	fc := &fakeConsumerClient{fetches: []kgo.Fetches{
+		{{Topics: []kgo.FetchTopic{{Topic: "t", Partitions: []kgo.FetchPartition{
+			{Partition: 0, Records: []*kgo.Record{mk(0, 10)}},
+			{Partition: 1, Records: []*kgo.Record{mk(1, 20)}},
+			{Partition: 2, Records: []*kgo.Record{mk(2, 30)}},
+		}}}}},
+	}}
+	cons, buf := newFencedTestConsumer(t, fc)
+	cons.onAssigned(map[string][]int32{"t": {0, 1, 2}})
+
+	err := cons.Run(context.Background(), func(ctx context.Context, _ Event) error {
+		pos, _ := PositionFrom(ctx)
+		if pos.Partition == 1 {
+			cons.onRevoked(map[string][]int32{"t": {1, 2}})
+			cons.onAssigned(map[string][]int32{"t": {2}}) // reassigned in a newer generation
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Run err: %v", err)
+	}
+	if fc.commitCalls != 1 || len(fc.committed) != 1 || fc.committed[0].Partition != 0 || fc.committed[0].Offset != 10 {
+		t.Fatalf("committed = %+v (calls=%d), want only p0@10", fc.committed, fc.commitCalls)
+	}
+	// 2 polls: 1 data batch + 1 client-closed poll; AllowRebalance called for both.
+	if fc.allowCalls != 2 {
+		t.Fatalf("allowCalls = %d, want 2", fc.allowCalls)
+	}
+	if !strings.Contains(buf.String(), "skipping commit for revoked partition") {
+		t.Fatalf("expected warning log, got: %s", buf.String())
+	}
+
+	// Case 2: All partitions revoked during RunBatch -> CommitRecords is NOT called at all.
+	fc2 := &fakeConsumerClient{fetches: []kgo.Fetches{
+		{{Topics: []kgo.FetchTopic{{Topic: "t", Partitions: []kgo.FetchPartition{
+			{Partition: 0, Records: []*kgo.Record{mk(0, 5)}},
+		}}}}},
+	}}
+	cons2, _ := newFencedTestConsumer(t, fc2)
+	cons2.onAssigned(map[string][]int32{"t": {0}})
+	err = cons2.RunBatch(context.Background(), 10, func(context.Context, []Event) error {
+		cons2.onRevoked(map[string][]int32{"t": {0}})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RunBatch err: %v", err)
+	}
+	if fc2.commitCalls != 0 {
+		t.Fatalf("commitCalls = %d, want 0 when all partitions revoked", fc2.commitCalls)
+	}
+	if fc2.allowCalls != 2 {
+		t.Fatalf("allowCalls = %d, want 2", fc2.allowCalls)
+	}
+
+	// Case 3: Handler error still calls AllowRebalance and commits nothing.
+	boom := errors.New("boom")
+	fc3 := &fakeConsumerClient{fetches: []kgo.Fetches{
+		{{Topics: []kgo.FetchTopic{{Topic: "t", Partitions: []kgo.FetchPartition{
+			{Partition: 0, Records: []*kgo.Record{mk(0, 1)}},
+		}}}}},
+	}}
+	cons3, _ := newFencedTestConsumer(t, fc3)
+	cons3.onAssigned(map[string][]int32{"t": {0}})
+	if err := cons3.Run(context.Background(), func(context.Context, Event) error { return boom }); !errors.Is(err, boom) {
+		t.Fatalf("got %v, want boom", err)
+	}
+	if fc3.allowCalls != 1 || fc3.commitCalls != 0 {
+		t.Fatalf("allowCalls=%d commitCalls=%d, want 1 and 0", fc3.allowCalls, fc3.commitCalls)
+	}
+
+	// Case 4: Close delegates to CloseAllowingRebalance.
+	cons3.Close()
+	if fc3.closeAllowCall != 1 {
+		t.Fatalf("closeAllowCall = %d, want 1", fc3.closeAllowCall)
+	}
+}
+
+func TestConsumerOwnershipConcurrent(t *testing.T) {
+	cons, _ := newFencedTestConsumer(t, &fakeConsumerClient{})
+	rec := &kgo.Record{Topic: "t", Partition: 0, Offset: 1}
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			cons.onAssigned(map[string][]int32{"t": {0, 1}})
+			cons.onRevoked(map[string][]int32{"t": {0}})
+		}()
+		go func() {
+			defer wg.Done()
+			snap := cons.snapshotOwned()
+			_ = cons.filterOwned([]*kgo.Record{rec}, snap)
+		}()
+	}
+	wg.Wait()
 }

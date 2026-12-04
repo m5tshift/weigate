@@ -136,11 +136,12 @@ func New(cfg Config) (*Breaker, error) {
 	return b, nil
 }
 
-// State returns the current state, moving open to half-open when the open timeout has elapsed.
+// State returns the current state without triggering a transition. Open moves to HalfOpen only when
+// Allow admits a probe after the open timeout has elapsed, so passive metric scrapes do not flip
+// Open to HalfOpen while the dependency is still down.
 func (b *Breaker) State() State {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.refresh()
 	return b.state
 }
 

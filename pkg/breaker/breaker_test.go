@@ -92,8 +92,8 @@ func TestHalfOpenAfterTimeoutThenClose(t *testing.T) {
 		t.Fatal("still open before timeout")
 	}
 	clk.add(time.Second)
-	if b.State() != HalfOpen {
-		t.Fatal("half-open after timeout")
+	if b.State() != Open {
+		t.Fatal("passive State() must not flip Open to HalfOpen before Allow")
 	}
 	_ = ok(b)
 	if b.State() != HalfOpen {
@@ -124,8 +124,19 @@ func TestHalfOpenFailureReopens(t *testing.T) {
 		t.Fatal("reopened breaker must reject until a new timeout")
 	}
 	clk.add(10 * time.Second)
+	if b.State() != Open {
+		t.Fatal("passive State() stays Open until Allow admits a probe")
+	}
+	d, err := b.Allow()
+	if err != nil {
+		t.Fatalf("new timeout counts from the reopen: %v", err)
+	}
 	if b.State() != HalfOpen {
-		t.Fatal("new timeout counts from the reopen")
+		t.Fatal("Allow after timeout must transition to HalfOpen")
+	}
+	d(false)
+	if b.State() != Open {
+		t.Fatal("failed probe must reopen")
 	}
 }
 
@@ -175,6 +186,10 @@ func TestLateResultsIgnored(t *testing.T) {
 		t.Fatal("stale probe result must be ignored")
 	}
 	clk.add(10 * time.Second)
+	d, err := b.Allow()
+	if err != nil {
+		t.Fatalf("expected new half-open probe: %v", err)
+	}
 	if b.State() != HalfOpen {
 		t.Fatal("half-open again")
 	}
@@ -182,6 +197,10 @@ func TestLateResultsIgnored(t *testing.T) {
 	probe(true)
 	if b.State() != HalfOpen {
 		t.Fatal("stale probe from older generation must be ignored")
+	}
+	d(true)
+	if b.State() != HalfOpen {
+		t.Fatal("one valid probe success still needs HalfOpenMax=2")
 	}
 }
 
@@ -277,6 +296,56 @@ func TestStateMetric(t *testing.T) {
 	}
 	if v, _ := dp.Attributes.Value("dependency"); v.AsString() != "okx" {
 		t.Fatal("missing dependency label")
+	}
+}
+
+func TestStateMetricStaysOpenAcrossTimeoutsWithoutProbe(t *testing.T) {
+	reader := metric.NewManualReader()
+	mp := metric.NewMeterProvider(metric.WithReader(reader))
+	b, clk := newTest(t, func(c *Config) {
+		c.Meter = mp.Meter("test")
+		c.Dependency = "okx"
+		c.HalfOpenMax = 1
+	})
+	for i := 0; i < 3; i++ {
+		_ = fail(b)
+	}
+	readMetric := func() int64 {
+		t.Helper()
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(context.Background(), &rm); err != nil {
+			t.Fatal(err)
+		}
+		return rm.ScopeMetrics[0].Metrics[0].Data.(metricdata.Gauge[int64]).DataPoints[0].Value
+	}
+
+	// Passive scrapes well past OpenTimeout must keep reporting Open (2).
+	for i := 0; i < 5; i++ {
+		clk.add(10 * time.Second)
+		if got := b.State(); got != Open {
+			t.Fatalf("scrape %d: State() = %v, want Open", i, got)
+		}
+		if got := readMetric(); got != int64(Open) {
+			t.Fatalf("scrape %d: metric = %d, want %d", i, got, Open)
+		}
+	}
+
+	// A failing probe transitions Open -> HalfOpen -> Open, and subsequent scrapes stay Open.
+	_ = fail(b)
+	if got := readMetric(); got != int64(Open) {
+		t.Fatalf("after failed probe: metric = %d, want %d", got, Open)
+	}
+	clk.add(10 * time.Second)
+	if got := readMetric(); got != int64(Open) {
+		t.Fatalf("after second timeout scrape: metric = %d, want %d", got, Open)
+	}
+
+	// A succeeding probe closes the breaker.
+	if err := ok(b); err != nil {
+		t.Fatalf("probe should succeed: %v", err)
+	}
+	if got := readMetric(); got != int64(Closed) {
+		t.Fatalf("after recovery: metric = %d, want %d", got, Closed)
 	}
 }
 
