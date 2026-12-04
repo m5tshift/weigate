@@ -1,0 +1,1 @@
+{"id": "8.2в", "status": "passed", "date": "04.12.2026", "commit": "e5c00fd", "summary": "После остановки Anvil circuit breaker открылся в пределах порога, после восстановления chain-watcher догнал блоки без пропусков", "metrics": {"cb_seconds": 8.28, "missed_transfers": 0}}
