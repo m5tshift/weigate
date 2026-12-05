@@ -1,0 +1,1 @@
+{"id": "8.7", "status": "passed", "date": "05.12.2026", "commit": "e5c00fd", "summary": "После удаления подов сервисов и брокера Kafka под нагрузкой, перезапуска chain-watcher без Valkey и повтора запросов после перезапуска Valkey потерь переводов и дублей счетов нет, consumer lag рассосался", "metrics": {"missed_transfers": 0, "duplicates": 0}}
