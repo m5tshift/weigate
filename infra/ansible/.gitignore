@@ -2,4 +2,6 @@
 inventory/hosts.yml
 inventory/group_vars/*.yml
 !inventory/group_vars/*.example
+inventory/host_vars/*.yml
+!inventory/host_vars/*.example
 *.vault

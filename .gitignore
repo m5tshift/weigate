@@ -6,9 +6,7 @@
 *.key
 *.p12
 *.pfx
-*kubeconfig
-*kubeconfig.yaml
-*kubeconfig.yml
+*kubeconfig*
 talosconfig
 # SSH keys, including the GitOps deploy key
 id_rsa*
@@ -19,7 +17,7 @@ id_ed25519*
 # Output of `bao operator init`: unseal keys and root token
 *unseal-keys*
 *root-token*
-bao-init*
+*bao-init*
 # talosctl gen config / gen secrets output: machine configs contain cluster CA keys
 infra/talos/generated/
 infra/talos/env
@@ -37,9 +35,17 @@ infra/talos/**/secrets.yaml
 *.tfvars
 *.tfvars.json
 !*.tfvars.example
+*.tfplan
+tfplan
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
 crash.log
+crash.*.log
 
 # Ansible
+.ansible/
 *.retry
 .vault_pass*
 
@@ -58,7 +64,10 @@ charts/*/Chart.lock
 # Python (Locust)
 __pycache__/
 *.pyc
+*.pyo
+.pytest_cache/
 .venv/
+venv/
 
 # VM images
 *.iso
@@ -68,3 +77,6 @@ __pycache__/
 .DS_Store
 .idea/
 .vscode/
+*.swp
+*.swo
+*~
