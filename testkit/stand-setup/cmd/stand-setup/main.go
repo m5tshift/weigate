@@ -43,7 +43,7 @@ func run(args []string) error {
 		webhookURL   = fs.String("webhook-url", "", "webhook URL of merchant-mock (required); \"{name}\" becomes the merchant name, e.g. http://merchant-mock.apps.svc.cluster.local:8080/webhook/{name}")
 		mockURL      = fs.String("mock-url", "", "control API of merchant-mock, e.g. http://127.0.0.1:18081 through port-forward; with it the signing secret of every merchant is rotated once and given to the mock")
 		caFile       = fs.String("ca-file", "", "PEM file with the CA that signed the gateway certificate; added to the system roots")
-		resolve      = fs.String("resolve", "", "host=ip: connect to this host at the given IP instead of DNS, e.g. weigate.home.arpa=192.168.1.210")
+		resolve      = fs.String("resolve", "", "host=ip: connect to this host at the given IP instead of DNS, e.g. weigate.home.arpa=192.0.2.10")
 		count        = fs.Int("merchants", 60, "regular merchants (profile 8.1)")
 		extra        = fs.Int("extra", 1, "additional merchants (acceptance 8.3)")
 		tolerance    = fs.Int("tolerance-bps", 100, "tolerance in basis points, 0..500")
