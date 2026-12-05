@@ -41,9 +41,9 @@ infra/
   ansible/roles/strimzi/ генерация оператора и CR Kafka в weigate-gitops (SRS INF-2.3)
   ansible/roles/lb/      HAProxy + Keepalived на VM lb-1, lb-2 (SRS 4.1.8)
   karpenter-kwok/        сборка Karpenter с провайдером KWOK (SRS INF-1.2)
-tests/acceptance/        приёмочные испытания (SRS раздел 8)
+tests/acceptance/        приёмочные испытания (SRS раздел 8): collect.py, queries.json, README.md
   results/<id>.json      результаты прогонов
-  protocol.md            протокол испытаний: отчёт Locust, результат сверки, скриншоты в screenshots/
+  screenshots/           скриншоты стенда
 tests/e2e/               сквозной тест среза на Testcontainers (build tag e2e)
 .github/workflows/       CI
 ```
@@ -84,12 +84,13 @@ make ansible-lint       # ansible-lint infra/ansible
 make ansible-test       # роль strimzi: генерация обоих профилей во временный каталог и проверка (нужны ansible и yq)
 make bootstrap-check    # infra/bootstrap: shellcheck, helm template Argo CD, проверка health-check и RBAC агента
 make stand-secrets-check # infra/stand-secrets: shellcheck и скрипт на поддельных kubectl и cast, кластер не нужен
+make karpenter-kwok-check # infra/karpenter-kwok: shellcheck и сухой прогон скрипта сборки на поддельных git и ko
 make runbook-check      # docs/runbooks: команды и пути runbook развёртывания совпадают с infra/ и .github/
 make ci-check           # .github: actionlint и сухой прогон скриптов сборки образов на фикстурах
 make erc20-test         # testkit/erc20: forge test (Foundry; forge-std ставится в lib/ при первом запуске)
 make locust-test        # testkit/locust: короткий профиль против заглушки API (нужен locust)
 make acceptance-test    # tests/acceptance: сбор результатов испытаний и расчёт status на граничных значениях
-make policy             # в чартах, Dockerfile и infra нет образов и чартов Bitnami
+make policy             # нет образов и чартов Bitnami, приватных IP 192.168.x.x и локальных путей пользователя
 make precommit          # gitleaks и базовые проверки; один раз: pre-commit install
 ```
 
@@ -139,11 +140,12 @@ CI пересобирает только то, что изменилось:
 `version` в `Chart.yaml`. После сборки CI обновляет в `weigate-gitops` тег образа, а при выходе новой версии
 чарта — и её.
 
-На минимальном стенде (SRS 6.4) образы собирает `.github/workflows/build.yml` на раннерах GitHub и публикует
-в GHCR (`ghcr.io/m5tshift/weigate/<component>`, пакеты публичные). Затем он пушит новый тег в `main`
-репозитория `weigate-gitops` deploy key из секрета репозитория `GITOPS_DEPLOY_KEY`. Список компонентов
-определяет `.github/scripts/changed-components.sh`, ручной запуск workflow пересобирает всё. Сборка
-на self-hosted раннерах, Zot, OCI-чарты и ключ из OpenBao — #75, #76.
+`.github/workflows/build.yml` работает на self-hosted раннерах `arc-runners` (rootless BuildKit sidecar),
+публикует образы и OCI-чарты в локальный Zot (`zot.registry.svc:5000/weigate`) и пушит обновлённые теги и
+версии чартов в `main` репозитория `weigate-gitops`. Deploy key читается из OpenBao (`secret/ci/gitops`)
+по GitHub Actions OIDC (ADR 0009; до полного перехода сохранён fallback на `GITOPS_DEPLOY_KEY`). Список
+компонентов и чартов определяют `.github/scripts/changed-components.sh` и `changed-charts.sh`, ручной
+запуск workflow (`workflow_dispatch`) пересобирает всё.
 
 ## Порядок работы
 
