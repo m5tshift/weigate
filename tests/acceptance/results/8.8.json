@@ -1,0 +1,1 @@
+{"id": "8.8", "status": "passed", "date": "06.12.2026", "commit": "fcc8b6d", "summary": "После временного удаления проводки в ledger-pg сервис reconciliation-service обнаружил расхождение и активировал алерт ReconciliationMismatch в vmalert и Alertmanager; после восстановления проводки расхождение исчезло и алерт снялся", "metrics": {}}

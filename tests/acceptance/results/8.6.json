@@ -1,0 +1,1 @@
+{"id": "8.6", "status": "passed", "date": "06.12.2026", "commit": "fcc8b6d", "summary": "После слияния коммита в rate-service workflow build на self-hosted раннерах собрал и опубликовал образ в Zot, обновил тег в weigate-gitops, а ArgoCD автоматически выкатил новую ревизию до готовности подов без ручных шагов", "metrics": {}}
