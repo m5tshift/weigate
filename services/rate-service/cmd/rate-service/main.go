@@ -1,6 +1,7 @@
 // Command rate-service serves the latest ETH/USD and USDT/USD rates (SRS 4.1.3, 4.1.7, 4.1.9). The leader
-// replica polls the sources, every replica serves GET /rates/{pair} from Valkey or from its memory, which is
-// restored from rate.latest. Configuration is read from the environment, see services/rate-service/AGENTS.md.
+// replica polls the sources, every replica serves GET /rates/{pair} from Valkey or from its in-memory cache,
+// which is restored from rate.latest on startup. Configuration is read from the environment, see
+// services/rate-service/AGENTS.md.
 package main
 
 import (
